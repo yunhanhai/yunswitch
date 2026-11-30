@@ -33,4 +33,4 @@
 
 工作分支为 `feat/skills-onboarding`，审查入口为 [GitHub #34](https://github.com/yunhanhai/yunswitch/pull/34) 与 [Gitee !26](https://gitee.com/yunhanhai/yunswitch/pulls/26)。本阶段不发布新版本或替换公开 `.9` 附件。
 
-首批 `978f7611` 的 [240 项验收](https://github.com/yunhanhai/yunswitch/actions/runs/46364612586) 和本地产物复核通过，但实际截图暴露英文顶栏重复导入动作拥挤。最终 `b389dbb5` 将导入统一到扫描入口，并重新构建及完成上述验收。最终截图已确认顶栏不再重叠；验收记录中的 MSI SHA256 为 `2b3b691003155d888c6ff0da263ffdeab86fdf83ce19070c9cc7588486450448`，便携 ZIP 为 `f66f8baf5717b075a2007dc7c45a8856c8672ba59d231f3e6c502d12838ba6ea`。本地包校验将在下载完成后确认；首批产物不作为最终界面的交付依据。
+首批 `978f7611` 的 [240 项验收](https://github.com/yunhanhai/yunswitch/actions/runs/46364612586) 和本地产物复核通过，但实际截图暴露英文顶栏重复导入动作拥挤。最终 `b389dbb5` 将导入统一到扫描入口，并重新构建及完成上述验收。最终截图已确认顶栏不再重叠；验收记录中的 MSI SHA256 为 `2b3b691003155d888c6ff0da263ffdeab86fdf83ce19070c9cc7588486450448`，便携 ZIP 为 `f66f8baf5717b075a2007dc7c45a8856c8672ba59d231f3e6c502d12838ba6ea`。本地 MSI/ZIP、sidecar、运行 EXE、内置源码标识及许可证复核全部通过；首批产物不作为最终界面的交付依据。
