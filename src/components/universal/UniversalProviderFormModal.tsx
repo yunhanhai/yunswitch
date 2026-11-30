@@ -195,6 +195,9 @@ export function UniversalProviderFormModal({
       } else {
         result = await onSave(provider, preview!.token);
       }
+      // A committed partial result is no longer a pending preview. Its expiry
+      // must not later tell the user that the saved changes were not applied.
+      setPreview(undefined);
       setFailedApps(result.failedApps);
       if (result.failedApps.length === 0) onClose();
     } catch {

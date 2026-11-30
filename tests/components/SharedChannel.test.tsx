@@ -127,6 +127,45 @@ beforeEach(() => {
 });
 
 describe("shared channel form", () => {
+  it("does not expire a preview after a partial result has already been committed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      render(
+        <UniversalProviderFormModal
+          isOpen
+          onClose={vi.fn()}
+          onSave={vi
+            .fn()
+            .mockResolvedValue({
+              saved: true,
+              syncedApps: ["codex"],
+              failedApps: ["claude"],
+            })}
+          editingProvider={channel()}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: zh.channelWorkbench.preview }),
+        );
+      });
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: zh.channelWorkbench.confirm }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300001);
+      });
+      expect(screen.getByRole("status")).toHaveTextContent("Claude Code");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: zh.channelWorkbench.repair }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("cancels the reviewed change without applying or synchronizing", async () => {
     const save = vi.fn();
     const close = vi.fn();
