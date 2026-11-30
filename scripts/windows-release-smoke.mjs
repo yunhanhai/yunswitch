@@ -15,6 +15,7 @@ import { exerciseStreamSafety } from "./windows-stream-safety-smoke.mjs";
 import { exerciseRequestCompletion } from "./windows-completion-smoke.mjs";
 import { exerciseSharedChannels } from "./windows-shared-channel-smoke.mjs";
 import { exerciseProviderDrafts } from "./windows-provider-draft-smoke.mjs";
+import { exerciseSkills } from "./windows-skills-smoke.mjs";
 import { exerciseLinkedChannels } from "./windows-link-channel-smoke.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -1181,6 +1182,12 @@ async function verifyUpgrade(previous, current, installedExe, portableExe) {
   await exerciseSharedChannels(cdp, { check, until, label: "upgraded MSI" });
   await exerciseLinkedChannels(cdp, { check, until, label: "upgraded MSI" });
   await exerciseProviderDrafts(cdp, { check, until, label: "upgraded MSI" });
+  await exerciseSkills(cdp, {
+    check,
+    until,
+    label: "upgraded MSI",
+    powershell,
+  });
   await cdp.screenshot("installed-after-upgrade.png");
   await exitApp();
   check(
@@ -1368,6 +1375,7 @@ async function main() {
   await exerciseSharedChannels(cdp, { check, until, label: "portable" });
   await exerciseLinkedChannels(cdp, { check, until, label: "portable" });
   await exerciseProviderDrafts(cdp, { check, until, label: "portable" });
+  await exerciseSkills(cdp, { check, until, label: "portable", powershell });
   await exitApp();
   // A fresh installation may create tool directories. They must remain inside
   // this disposable runner profile; the upstream app database stays absent.

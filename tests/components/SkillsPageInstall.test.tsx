@@ -1,7 +1,8 @@
 import { createRef } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { toast } from "sonner";
 
 import {
   SkillsPage,
@@ -13,12 +14,21 @@ import type {
   SkillRepo,
   SkillsShDiscoverableSkill,
   SkillsShSearchResult,
+  InstalledSkill,
 } from "@/lib/api/skills";
 
 const installMutateAsyncMock = vi.fn();
 let discoverableSkillsMock: DiscoverableSkill[] = [];
 let skillReposMock: SkillRepo[] = [];
 const refetchDiscoverableMock = vi.fn();
+const refetchInstalledMock = vi.fn();
+const refetchReposMock = vi.fn();
+const refetchSearchMock = vi.fn();
+const addRepoMock = vi.fn();
+let installedSkillsMock: InstalledSkill[] = [];
+let discoverableErrorMock = false;
+let installedErrorMock = false;
+let reposErrorMock = false;
 
 // Stable cache so repeated renders see referentially-equal data.
 // SkillsPage has `useEffect([skillsShResult, ...])` that calls setState — a
@@ -30,6 +40,7 @@ const searchCache = new Map<
     isLoading: boolean;
     isFetching: boolean;
     isPlaceholderData?: boolean;
+    isError?: boolean;
   }
 >();
 
@@ -41,6 +52,7 @@ const setSearchResult = (
     isLoading: boolean;
     isFetching: boolean;
     isPlaceholderData: boolean;
+    isError: boolean;
   }> = {},
 ) => {
   searchCache.set(`${query}:${offset}`, {
@@ -56,6 +68,7 @@ vi.mock("sonner", () => ({
     success: vi.fn(),
     error: vi.fn(),
     info: vi.fn(),
+    warning: vi.fn(),
   },
 }));
 
@@ -64,29 +77,38 @@ vi.mock("@/hooks/useSkills", () => ({
     data: discoverableSkillsMock,
     isLoading: false,
     isFetching: false,
+    isError: discoverableErrorMock,
     refetch: refetchDiscoverableMock,
   }),
   useInstalledSkills: () => ({
-    data: [],
+    data: installedSkillsMock,
     isLoading: false,
+    isError: installedErrorMock,
+    refetch: refetchInstalledMock,
   }),
   useInstallSkill: () => ({
     mutateAsync: installMutateAsyncMock,
   }),
   useSkillRepos: () => ({
     data: skillReposMock,
-    refetch: vi.fn(),
+    refetch: refetchReposMock,
+    isError: reposErrorMock,
   }),
   useAddSkillRepo: () => ({
-    mutateAsync: vi.fn(),
+    mutateAsync: addRepoMock,
   }),
   useRemoveSkillRepo: () => ({
     mutateAsync: vi.fn(),
   }),
   useSearchSkillsSh: (query: string, _limit: number, offset: number) => {
     const cached = searchCache.get(`${query}:${offset}`);
-    if (cached) return cached;
-    return { data: undefined, isLoading: false, isFetching: false };
+    if (cached) return { ...cached, refetch: refetchSearchMock };
+    return {
+      data: undefined,
+      isLoading: false,
+      isFetching: false,
+      refetch: refetchSearchMock,
+    };
   },
 }));
 
@@ -132,7 +154,15 @@ describe("SkillsPage - skills.sh install (regression)", () => {
     installMutateAsyncMock.mockResolvedValue({});
     discoverableSkillsMock = [];
     skillReposMock = [];
+    installedSkillsMock = [];
+    discoverableErrorMock = false;
+    installedErrorMock = false;
+    reposErrorMock = false;
     refetchDiscoverableMock.mockReset();
+    refetchInstalledMock.mockReset();
+    refetchReposMock.mockReset();
+    refetchSearchMock.mockReset();
+    addRepoMock.mockReset();
     searchCache.clear();
   });
 
@@ -180,13 +210,17 @@ describe("SkillsPage - skills.sh install (regression)", () => {
     // Click install on the SECOND card (Agent Browser B)
     const secondCard = screen
       .getByText("Agent Browser B")
-      .closest("div.glass-card");
+      .closest("[data-skill-key]");
     expect(secondCard).not.toBeNull();
     const installButton = secondCard!.querySelector(
       "button:last-of-type",
     ) as HTMLButtonElement;
     expect(installButton).not.toBeNull();
     await user.click(installButton);
+    expect(installMutateAsyncMock).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.installConfirm" }),
+    );
 
     // Verify the SECOND skill was passed to the install mutation, not the first
     await waitFor(() => {
@@ -336,4 +370,308 @@ describe("SkillsPage - skills.sh install (regression)", () => {
       getSkillsPageHeaderActions("skillssh").map((action) => action.key),
     ).toEqual(["manage-repos"]);
   });
+
+  it("installs from the automatically selected skills.sh source with no repositories", async () => {
+    setSearchResult("agent", 0, {
+      skills: [makeSkillsShSkill()],
+      totalCount: 1,
+      query: "agent",
+    });
+    const onOpenInstalled = vi.fn();
+    render(<SkillsPage initialApp="codex" onOpenInstalled={onOpenInstalled} />);
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByPlaceholderText("skills.skillssh.searchPlaceholder"),
+      "agent",
+    );
+    await user.click(screen.getByRole("button", { name: "skills.search" }));
+    await user.click(
+      await screen.findByRole("button", { name: "skills.discovery.installTo" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.installConfirm" }),
+    );
+    expect(installMutateAsyncMock).toHaveBeenCalledWith({
+      skill: expect.objectContaining({
+        name: "Agent Browser",
+        repoOwner: "owner-a",
+      }),
+      currentApp: "codex",
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "skills.discovery.nextStep",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "skills.discovery.manageInstalled" }),
+    );
+    expect(onOpenInstalled).toHaveBeenCalledOnce();
+  });
+
+  it("uses the explicitly selected app and locks every write control until installation settles", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    skillReposMock = [makeSkillRepo()];
+    discoverableSkillsMock = [
+      makeDiscoverableSkill(),
+      makeDiscoverableSkill({
+        key: "second",
+        name: "Second Skill",
+        directory: "second",
+      }),
+    ];
+    let finish!: () => void;
+    installMutateAsyncMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const navigation = vi.fn();
+    const ref = createRef<SkillsPageHandle>();
+    render(<SkillsPage ref={ref} onNavigationBlockedChange={navigation} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("skills.discovery.targetApp"));
+    await user.click(screen.getByRole("option", { name: "Codex" }));
+    await user.click(
+      screen.getAllByRole("button", { name: "skills.discovery.installTo" })[0],
+    );
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.installConfirm" }),
+    );
+    expect(installMutateAsyncMock.mock.calls[0][0].currentApp).toBe("codex");
+    expect(screen.getByLabelText("skills.discovery.targetApp")).toBeDisabled();
+    expect(
+      screen.getByRole("button", {
+        name: "skills.discovery.installTo",
+        hidden: true,
+      }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /skills\.sh/i, hidden: true }),
+    ).toBeDisabled();
+    expect(navigation).toHaveBeenLastCalledWith(true);
+    act(() => {
+      ref.current?.openRepoManager();
+      ref.current?.refresh();
+    });
+    expect(screen.queryByText("skills.repo.title")).not.toBeInTheDocument();
+    expect(refetchDiscoverableMock).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(navigation).toHaveBeenLastCalledWith(false);
+    expect(screen.getByLabelText("skills.discovery.targetApp")).toBeEnabled();
+  });
+
+  it("offers management rather than a fake uninstall action for an installed result", async () => {
+    const skill = makeDiscoverableSkill();
+    skillReposMock = [makeSkillRepo()];
+    discoverableSkillsMock = [skill];
+    installedSkillsMock = [
+      {
+        ...skill,
+        id: "installed",
+        installedAt: 1,
+        updatedAt: 1,
+        apps: {
+          claude: true,
+          codex: false,
+          gemini: false,
+          opencode: false,
+          openclaw: false,
+          hermes: false,
+          pi: false,
+        },
+      },
+    ];
+    const onOpenInstalled = vi.fn();
+    render(<SkillsPage onOpenInstalled={onOpenInstalled} />);
+    expect(
+      screen.queryByRole("button", { name: "skills.uninstall" }),
+    ).not.toBeInTheDocument();
+    await userEvent.setup().click(
+      screen.getByRole("button", {
+        name: "skills.discovery.manageInstalled",
+      }),
+    );
+    expect(onOpenInstalled).toHaveBeenCalledOnce();
+    expect(installMutateAsyncMock).not.toHaveBeenCalled();
+  });
+
+  it("retains a failed installation notice and unlocks a retry", async () => {
+    skillReposMock = [makeSkillRepo()];
+    discoverableSkillsMock = [makeDiscoverableSkill()];
+    installMutateAsyncMock.mockRejectedValueOnce(
+      new Error("synthetic install failure"),
+    );
+    const navigation = vi.fn();
+    render(<SkillsPage onNavigationBlockedChange={navigation} />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "skills.discovery.installTo" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.installConfirm" }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "skills.discovery.installRecovery",
+    );
+    expect(
+      screen.getByRole("button", { name: "skills.discovery.installTo" }),
+    ).toBeEnabled();
+    expect(navigation).toHaveBeenLastCalledWith(false);
+    await user.click(
+      screen.getByRole("button", { name: "skills.discovery.installTo" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.installConfirm" }),
+    );
+    expect(installMutateAsyncMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows retryable repository errors instead of reporting an empty catalog", async () => {
+    reposErrorMock = true;
+    discoverableErrorMock = true;
+    render(<SkillsPage />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "skills.discovery.reposLoadFailed",
+    );
+    expect(screen.queryByText("skills.empty")).not.toBeInTheDocument();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "common.retry" }));
+    expect(refetchReposMock).toHaveBeenCalledOnce();
+    expect(refetchDiscoverableMock).toHaveBeenCalledOnce();
+  });
+
+  it("blocks installation while the authoritative installed list cannot be read", async () => {
+    installedErrorMock = true;
+    skillReposMock = [makeSkillRepo()];
+    discoverableSkillsMock = [makeDiscoverableSkill()];
+    render(<SkillsPage />);
+    expect(
+      screen.getByRole("button", {
+        name: "skills.discovery.installTo",
+        hidden: true,
+      }),
+    ).toBeDisabled();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "common.retry" }));
+    expect(refetchInstalledMock).toHaveBeenCalledOnce();
+  });
+
+  it("uses the refreshed installed state after a partially completed installation fails", async () => {
+    const skill = makeDiscoverableSkill();
+    skillReposMock = [makeSkillRepo()];
+    discoverableSkillsMock = [skill];
+    installMutateAsyncMock.mockImplementationOnce(async () => {
+      installedSkillsMock = [
+        {
+          ...skill,
+          id: "partial-install",
+          installedAt: 1,
+          updatedAt: 1,
+          apps: {
+            claude: true,
+            codex: false,
+            gemini: false,
+            opencode: false,
+            openclaw: false,
+            hermes: false,
+            pi: false,
+          },
+        },
+      ];
+      throw new Error("synthetic app sync failure");
+    });
+    const onOpenInstalled = vi.fn();
+    render(<SkillsPage onOpenInstalled={onOpenInstalled} />);
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "skills.discovery.installTo" }),
+      );
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "skills.review.installConfirm" }),
+      );
+    expect(
+      screen.queryByRole("button", { name: "skills.discovery.installTo" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("skills.installed")).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", {
+        name: "skills.discovery.manageInstalled",
+      }),
+    ).toHaveLength(2);
+    expect(installMutateAsyncMock).toHaveBeenCalledOnce();
+  });
+
+  it("retries a failed skills.sh query instead of showing no results", async () => {
+    setSearchResult("agent", 0, undefined, { isError: true });
+    render(<SkillsPage />);
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByPlaceholderText("skills.skillssh.searchPlaceholder"),
+      "agent",
+    );
+    await user.click(screen.getByRole("button", { name: "skills.search" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "skills.discovery.searchFailed",
+    );
+    expect(
+      screen.queryByText("skills.skillssh.noResults"),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "common.retry" }));
+    expect(refetchSearchMock).toHaveBeenCalledOnce();
+  });
+
+  it("preserves repository input on save failure and does not claim zero skills on discovery failure", async () => {
+    addRepoMock
+      .mockRejectedValueOnce(new Error("synthetic save failure"))
+      .mockResolvedValueOnce(undefined);
+    refetchDiscoverableMock.mockResolvedValue({ data: [], isError: true });
+    const ref = createRef<SkillsPageHandle>();
+    render(<SkillsPage ref={ref} />);
+    act(() => ref.current?.openRepoManager());
+    const user = userEvent.setup();
+    const repoInput = screen.getByLabelText("skills.repo.url");
+    await user.type(repoInput, "example/skills");
+    await user.click(screen.getByRole("button", { name: "skills.repo.add" }));
+    expect(repoInput).toHaveValue("example/skills");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "synthetic save failure",
+    );
+    await user.click(screen.getByRole("button", { name: "skills.repo.add" }));
+    expect(repoInput).toHaveValue("");
+    expect(toast.warning).toHaveBeenCalledWith(
+      "skills.discovery.repoSavedDiscoveryFailed",
+    );
+    expect(toast.success).not.toHaveBeenCalledWith(
+      "skills.repo.addSuccess",
+      expect.anything(),
+    );
+  });
+});
+
+it("requires an explicit install confirmation and cancellation writes nothing", async () => {
+  skillReposMock = [makeSkillRepo()];
+  discoverableSkillsMock = [makeDiscoverableSkill()];
+  installMutateAsyncMock.mockReset();
+  const navigation = vi.fn();
+  render(
+    <SkillsPage initialApp="codex" onNavigationBlockedChange={navigation} />,
+  );
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", { name: "skills.discovery.installTo" }),
+  );
+  expect(installMutateAsyncMock).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "skills.review.onlineBody",
+  );
+  expect(navigation).toHaveBeenLastCalledWith(true);
+  await user.click(screen.getByRole("button", { name: "common.cancel" }));
+  expect(installMutateAsyncMock).not.toHaveBeenCalled();
+  expect(navigation).toHaveBeenLastCalledWith(false);
 });

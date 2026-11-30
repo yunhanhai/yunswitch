@@ -4,6 +4,7 @@ import {
   useEffect,
   forwardRef,
   useImperativeHandle,
+  useRef,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -20,9 +21,13 @@ import {
   Search,
   Loader2,
   Settings,
+  CheckCircle2,
+  AlertCircle,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { SkillsHelpButton } from "./SkillsHelpButton";
 import { SkillCard } from "./SkillCard";
 import { RepoManagerPanel } from "./RepoManagerPanel";
 import {
@@ -41,12 +46,16 @@ import type {
   SkillsShDiscoverableSkill,
 } from "@/lib/api/skills";
 import { formatSkillError } from "@/lib/errors/skillErrorParser";
+import { APP_ICON_MAP, SKILLS_APP_IDS } from "@/config/appConfig";
+import { Label } from "@/components/ui/label";
 
 export type SkillsPageSource = "repos" | "skillssh";
 
 interface SkillsPageProps {
   initialApp?: AppId;
   onSourceChange?: (source: SkillsPageSource) => void;
+  onOpenInstalled?: () => void;
+  onNavigationBlockedChange?: (blocked: boolean) => void;
 }
 
 export interface SkillsPageHandle {
@@ -91,7 +100,15 @@ const SKILLSSH_PAGE_SIZE = 20;
  * 用于浏览和安装来自仓库或 skills.sh 的 Skills
  */
 export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
-  ({ initialApp = "claude", onSourceChange }, ref) => {
+  (
+    {
+      initialApp = "claude",
+      onSourceChange,
+      onOpenInstalled,
+      onNavigationBlockedChange,
+    },
+    ref,
+  ) => {
     const { t } = useTranslation();
     const [repoManagerOpen, setRepoManagerOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
@@ -101,7 +118,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
     >("all");
 
     // skills.sh 搜索状态
-    const [searchSource, setSearchSource] = useState<SkillsPageSource>("repos");
+    const [searchSource, setSearchSource] = useState<SkillsPageSource>();
     const [skillsShInput, setSkillsShInput] = useState("");
     const [skillsShQuery, setSkillsShQuery] = useState("");
     const [skillsShOffset, setSkillsShOffset] = useState(0);
@@ -109,18 +126,87 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
       SkillsShDiscoverableSkill[]
     >([]);
 
-    // currentApp 用于安装时的默认应用
-    const currentApp = initialApp;
+    const [currentApp, setCurrentApp] = useState<AppId>(initialApp);
+    const targetApps = SKILLS_APP_IDS.filter(
+      (app) => app !== "pi" || initialApp === "pi",
+    );
+    const appLabel = (app: AppId) =>
+      app === "claude" ? "Claude Code" : APP_ICON_MAP[app].label;
+    const writeLockRef = useRef(false);
+    const [writeBusy, setWriteBusy] = useState(false);
+    const [pendingInstall, setPendingInstall] = useState<{
+      skill: DiscoverableSkill;
+      app: AppId;
+    } | null>(null);
+    const reviewRef = useRef(false);
+    const [installingKey, setInstallingKey] = useState<string>();
+    const [installResult, setInstallResult] = useState<{
+      name: string;
+      app: AppId;
+    }>();
+    const [installError, setInstallError] = useState<{
+      title: string;
+      description?: string;
+    }>();
+    useEffect(() => {
+      setCurrentApp(initialApp);
+    }, [initialApp]);
+
+    const beginWrite = () => {
+      if (writeLockRef.current) return false;
+      writeLockRef.current = true;
+      setWriteBusy(true);
+      onNavigationBlockedChange?.(true);
+      return true;
+    };
+    const endWrite = () => {
+      writeLockRef.current = false;
+      setWriteBusy(false);
+      onNavigationBlockedChange?.(false);
+    };
+    useEffect(() => {
+      onNavigationBlockedChange?.(
+        writeBusy || pendingInstall !== null || repoManagerOpen,
+      );
+    }, [writeBusy, pendingInstall, repoManagerOpen, onNavigationBlockedChange]);
+    useEffect(
+      () => () => onNavigationBlockedChange?.(false),
+      [onNavigationBlockedChange],
+    );
 
     // Queries
     const {
       data: discoverableSkills,
       isLoading: loadingDiscoverable,
       isFetching: fetchingDiscoverable,
+      isError: discoverableError,
       refetch: refetchDiscoverable,
     } = useDiscoverableSkills();
-    const { data: installedSkills } = useInstalledSkills();
-    const { data: repos = [], refetch: refetchRepos } = useSkillRepos();
+    const {
+      data: installedSkills,
+      isLoading: loadingInstalled,
+      isError: installedError,
+      refetch: refetchInstalled,
+    } = useInstalledSkills();
+    const {
+      data: repos = [],
+      isLoading: loadingRepos,
+      isError: reposError,
+      refetch: refetchRepos,
+    } = useSkillRepos();
+    const effectiveSource =
+      searchSource ??
+      (!loadingRepos &&
+      !reposError &&
+      !loadingDiscoverable &&
+      repos.length === 0
+        ? "skillssh"
+        : "repos");
+    const installDisabled =
+      writeBusy ||
+      pendingInstall !== null ||
+      loadingInstalled ||
+      installedError;
 
     // skills.sh 搜索
     const {
@@ -128,6 +214,8 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
       isLoading: loadingSkillsSh,
       isFetching: fetchingSkillsSh,
       isPlaceholderData: placeholderSkillsSh,
+      isError: skillsShError,
+      refetch: refetchSkillsSh,
     } = useSearchSkillsSh(skillsShQuery, SKILLSSH_PAGE_SIZE, skillsShOffset);
 
     // 当搜索结果返回时累积
@@ -136,13 +224,23 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
         if (skillsShOffset === 0) {
           setAccumulatedResults(skillsShResult.skills);
         } else {
-          setAccumulatedResults((prev) => [...prev, ...skillsShResult.skills]);
+          setAccumulatedResults((prev) =>
+            Array.from(
+              new Map(
+                [...prev, ...skillsShResult.skills].map((skill) => [
+                  skill.key,
+                  skill,
+                ]),
+              ).values(),
+            ),
+          );
         }
       }
     }, [skillsShResult, skillsShOffset, placeholderSkillsSh]);
 
     // 手动提交搜索
     const handleSkillsShSearch = () => {
+      if (writeLockRef.current) return;
       const trimmed = skillsShInput.trim();
       if (trimmed.length < 2) return;
       if (trimmed === skillsShQuery && skillsShOffset === 0) return;
@@ -207,16 +305,20 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
     };
 
     const loading =
-      searchSource === "repos"
-        ? loadingDiscoverable || fetchingDiscoverable
+      effectiveSource === "repos"
+        ? loadingRepos || loadingDiscoverable || fetchingDiscoverable
         : false;
 
     useImperativeHandle(ref, () => ({
       refresh: () => {
+        if (writeLockRef.current || reviewRef.current) return;
         refetchDiscoverable();
         refetchRepos();
       },
-      openRepoManager: () => setRepoManagerOpen(true),
+      openRepoManager: () => {
+        if (!writeLockRef.current && !reviewRef.current)
+          setRepoManagerOpen(true);
+      },
     }));
 
     // skills.sh 结果转为 DiscoverableSkill（复用现有安装流程）
@@ -234,9 +336,16 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
     });
 
     const handleInstall = async (key: string) => {
+      if (
+        writeLockRef.current ||
+        reviewRef.current ||
+        loadingInstalled ||
+        installedError
+      )
+        return;
       let skill: DiscoverableSkill | undefined;
 
-      if (searchSource === "skillssh") {
+      if (effectiveSource === "skillssh") {
         const found = accumulatedResults.find((s) => s.key === key);
         if (found) {
           skill = toDiscoverableSkill(found);
@@ -250,11 +359,23 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
         return;
       }
 
+      reviewRef.current = true;
+      setPendingInstall({ skill, app: currentApp });
+      onNavigationBlockedChange?.(true);
+    };
+
+    const confirmInstall = async () => {
+      if (!pendingInstall || !beginWrite()) return;
+      const { skill, app } = pendingInstall;
+      setInstallingKey(skill.key);
+      setInstallResult(undefined);
+      setInstallError(undefined);
       try {
         await installMutation.mutateAsync({
           skill,
-          currentApp,
+          currentApp: app,
         });
+        setInstallResult({ name: skill.name, app });
         toast.success(t("skills.installSuccess", { name: skill.name }), {
           closeButton: true,
         });
@@ -266,24 +387,33 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
           t,
           "skills.installFailed",
         );
+        setInstallError({ title, description });
         toast.error(title, {
           description,
           duration: 10000,
         });
-        console.error("Install skill failed:", error);
+      } finally {
+        setInstallingKey(undefined);
+        setPendingInstall(null);
+        reviewRef.current = false;
+        endWrite();
       }
     };
 
-    const handleUninstall = async (_directory: string) => {
-      // 在发现面板中，不支持卸载，需要在主面板中操作
-      toast.info(t("skills.uninstallInMainPanel"));
-    };
-
     const handleAddRepo = async (repo: SkillRepo) => {
+      if (!beginWrite()) throw new Error(t("skills.discovery.writeInProgress"));
       try {
         await addRepoMutation.mutateAsync(repo);
-        // Await discovery so we can report the real count
-        const { data: freshSkills } = await refetchDiscoverable();
+      } catch (error) {
+        endWrite();
+        throw error;
+      }
+      try {
+        const { data: freshSkills, isError } = await refetchDiscoverable();
+        if (isError || !freshSkills) {
+          toast.warning(t("skills.discovery.repoSavedDiscoveryFailed"));
+          return;
+        }
         const count =
           freshSkills?.filter(
             (s) =>
@@ -299,23 +429,22 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
           }),
           { closeButton: true },
         );
-      } catch (error) {
-        toast.error(t("common.error"), {
-          description: String(error),
-        });
+      } catch {
+        toast.warning(t("skills.discovery.repoSavedDiscoveryFailed"));
+      } finally {
+        endWrite();
       }
     };
 
     const handleRemoveRepo = async (owner: string, name: string) => {
+      if (!beginWrite()) throw new Error(t("skills.discovery.writeInProgress"));
       try {
         await removeRepoMutation.mutateAsync({ owner, name });
         toast.success(t("skills.repo.removeSuccess", { owner, name }), {
           closeButton: true,
         });
-      } catch (error) {
-        toast.error(t("common.error"), {
-          description: String(error),
-        });
+      } finally {
+        endWrite();
       }
     };
 
@@ -356,12 +485,6 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
     const searchingSkillsSh =
       (loadingSkillsSh || fetchingSkillsSh) && accumulatedResults.length === 0;
 
-    // 无仓库配置时默认切换到 skills.sh；仓库发现结果为空时仍保留仓库视图，方便手动刷新重试。
-    const effectiveSource =
-      searchSource === "repos" && repos.length === 0 && !loading
-        ? "skillssh"
-        : searchSource;
-
     useEffect(() => {
       onSourceChange?.(effectiveSource);
     }, [effectiveSource, onSourceChange]);
@@ -371,6 +494,119 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
         {/* 技能网格（可滚动详情区域） */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden animate-fade-in">
           <div className="py-4">
+            <div className="mb-5 flex flex-col gap-4 border-b pb-5 sm:flex-row sm:items-end sm:justify-between">
+              <div className="max-w-2xl">
+                <div className="flex items-center gap-1">
+                  <h2 className="text-xl font-semibold">
+                    {t("skills.discovery.title")}
+                  </h2>
+                  <SkillsHelpButton
+                    disabled={writeBusy || pendingInstall !== null}
+                  />
+                </div>
+              </div>
+              <div className="w-full shrink-0 space-y-2 sm:w-48">
+                <Label htmlFor="skill-target-app">
+                  {t("skills.discovery.targetApp")}
+                </Label>
+                <Select
+                  value={currentApp}
+                  onValueChange={(value) => setCurrentApp(value as AppId)}
+                  disabled={writeBusy || pendingInstall !== null}
+                >
+                  <SelectTrigger id="skill-target-app">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {targetApps.map((app) => (
+                      <SelectItem key={app} value={app}>
+                        {appLabel(app)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            {installResult && (
+              <div
+                role="status"
+                className="mb-5 flex flex-wrap items-start gap-3 rounded-xl border bg-card p-4"
+              >
+                <CheckCircle2
+                  className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-sm font-medium">
+                    {t("skills.discovery.installedTo", {
+                      name: installResult.name,
+                      app: appLabel(installResult.app),
+                    })}
+                  </p>
+                  <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                    {t("skills.discovery.nextStep", {
+                      app: appLabel(installResult.app),
+                    })}
+                  </p>
+                </div>
+                {onOpenInstalled && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onOpenInstalled}
+                    disabled={writeBusy || pendingInstall !== null}
+                  >
+                    {t("skills.discovery.manageInstalled")}
+                  </Button>
+                )}
+              </div>
+            )}
+            {installError && (
+              <div
+                role="alert"
+                className="mb-5 rounded-xl border border-destructive/40 bg-card p-4"
+              >
+                <p className="text-sm font-medium">{installError.title}</p>
+                {installError.description && (
+                  <p className="mt-1 break-words text-sm text-muted-foreground">
+                    {installError.description}
+                  </p>
+                )}
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {t("skills.discovery.installRecovery")}
+                </p>
+                {onOpenInstalled && (
+                  <Button
+                    className="mt-3"
+                    variant="outline"
+                    size="sm"
+                    onClick={onOpenInstalled}
+                    disabled={writeBusy || pendingInstall !== null}
+                  >
+                    {t("skills.discovery.manageInstalled")}
+                  </Button>
+                )}
+              </div>
+            )}
+            {installedError && (
+              <div
+                role="alert"
+                className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border p-4"
+              >
+                <AlertCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <p className="flex-1 text-sm">
+                  {t("skills.discovery.installedLoadFailed")}
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void refetchInstalled()}
+                  disabled={writeBusy || pendingInstall !== null}
+                >
+                  {t("common.retry")}
+                </Button>
+              </div>
+            )}
             {/* 搜索来源切换 + 搜索框 */}
             <div className="mb-6 flex flex-col gap-3 md:flex-row md:items-center">
               {/* 来源切换 */}
@@ -385,6 +621,8 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                       : "text-muted-foreground hover:text-foreground hover:bg-muted min-w-[64px]"
                   }
                   onClick={() => setSearchSource("repos")}
+                  disabled={writeBusy || pendingInstall !== null}
+                  aria-pressed={effectiveSource === "repos"}
                 >
                   {t("skills.searchSource.repos")}
                 </Button>
@@ -398,6 +636,8 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                       : "text-muted-foreground hover:text-foreground hover:bg-muted min-w-[80px]"
                   }
                   onClick={() => setSearchSource("skillssh")}
+                  disabled={writeBusy || pendingInstall !== null}
+                  aria-pressed={effectiveSource === "skillssh"}
                 >
                   skills.sh
                 </Button>
@@ -411,6 +651,8 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                     <Input
                       type="text"
                       placeholder={t("skills.searchPlaceholder")}
+                      aria-label={t("skills.searchPlaceholder")}
+                      disabled={writeBusy || pendingInstall !== null}
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       className="pl-9 pr-3"
@@ -418,8 +660,15 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   </div>
                   {/* 仓库筛选 */}
                   <div className="w-full md:w-56">
-                    <Select value={filterRepo} onValueChange={setFilterRepo}>
-                      <SelectTrigger className="bg-card border shadow-sm text-foreground">
+                    <Select
+                      value={filterRepo}
+                      onValueChange={setFilterRepo}
+                      disabled={writeBusy || pendingInstall !== null}
+                    >
+                      <SelectTrigger
+                        className="bg-card border shadow-sm text-foreground"
+                        aria-label={t("skills.filter.repo")}
+                      >
                         <SelectValue
                           placeholder={t("skills.filter.repo")}
                           className="text-left truncate"
@@ -450,6 +699,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   {/* 安装状态筛选 */}
                   <div className="w-full md:w-36">
                     <Select
+                      disabled={writeBusy || pendingInstall !== null}
                       value={filterStatus}
                       onValueChange={(val) =>
                         setFilterStatus(
@@ -457,7 +707,10 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                         )
                       }
                     >
-                      <SelectTrigger className="bg-card border shadow-sm text-foreground">
+                      <SelectTrigger
+                        className="bg-card border shadow-sm text-foreground"
+                        aria-label={t("skills.filter.placeholder")}
+                      >
                         <SelectValue
                           placeholder={t("skills.filter.placeholder")}
                           className="text-left"
@@ -499,6 +752,8 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                     <Input
                       type="text"
                       placeholder={t("skills.skillssh.searchPlaceholder")}
+                      aria-label={t("skills.skillssh.searchPlaceholder")}
+                      disabled={writeBusy || pendingInstall !== null}
                       value={skillsShInput}
                       onChange={(e) => setSkillsShInput(e.target.value)}
                       onKeyDown={(e) => {
@@ -511,7 +766,9 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                     size="sm"
                     onClick={handleSkillsShSearch}
                     disabled={
-                      skillsShInput.trim().length < 2 || fetchingSkillsSh
+                      writeBusy ||
+                      skillsShInput.trim().length < 2 ||
+                      fetchingSkillsSh
                     }
                     className="shrink-0"
                   >
@@ -529,7 +786,24 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
             {/* 内容区域 */}
             {effectiveSource === "repos" ? (
               /* ===== 仓库模式 ===== */
-              loading ? (
+              reposError || discoverableError ? (
+                <div role="alert" className="rounded-xl border bg-card p-6">
+                  <p className="text-sm font-medium">
+                    {t("skills.discovery.reposLoadFailed")}
+                  </p>
+                  <Button
+                    className="mt-3"
+                    variant="outline"
+                    onClick={() => {
+                      void refetchRepos();
+                      void refetchDiscoverable();
+                    }}
+                    disabled={writeBusy || pendingInstall !== null}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              ) : loading ? (
                 <div className="flex items-center justify-center h-64">
                   <RefreshCw className="h-8 w-8 animate-spin text-muted-foreground" />
                 </div>
@@ -544,6 +818,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   <Button
                     variant="link"
                     onClick={() => setRepoManagerOpen(true)}
+                    disabled={writeBusy || pendingInstall !== null}
                     className="mt-3 text-sm font-normal"
                   >
                     {t("skills.addRepo")}
@@ -565,7 +840,10 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                       key={skill.key}
                       skill={skill}
                       onInstall={handleInstall}
-                      onUninstall={handleUninstall}
+                      onOpenInstalled={onOpenInstalled}
+                      targetAppLabel={appLabel(currentApp)}
+                      disabled={installDisabled}
+                      installing={installingKey === skill.key}
                     />
                   ))}
                 </div>
@@ -573,7 +851,24 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
             ) : (
               /* ===== skills.sh 模式 ===== */
               <>
-                {searchingSkillsSh ? (
+                {skillsShError ? (
+                  <div
+                    role="alert"
+                    className="mb-4 rounded-xl border bg-card p-6"
+                  >
+                    <p className="text-sm font-medium">
+                      {t("skills.discovery.searchFailed")}
+                    </p>
+                    <Button
+                      className="mt-3"
+                      variant="outline"
+                      onClick={() => void refetchSkillsSh()}
+                      disabled={writeBusy || pendingInstall !== null}
+                    >
+                      {t("common.retry")}
+                    </Button>
+                  </div>
+                ) : searchingSkillsSh ? (
                   <div className="flex items-center justify-center h-64">
                     <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
                     <span className="ml-3 text-sm text-muted-foreground">
@@ -609,7 +904,10 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                             }}
                             installs={skill.installs}
                             onInstall={handleInstall}
-                            onUninstall={handleUninstall}
+                            onOpenInstalled={onOpenInstalled}
+                            targetAppLabel={appLabel(currentApp)}
+                            disabled={installDisabled}
+                            installing={installingKey === skill.key}
                           />
                         );
                       })}
@@ -621,7 +919,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={fetchingSkillsSh}
+                          disabled={writeBusy || fetchingSkillsSh}
                           onClick={() =>
                             setSkillsShOffset(
                               (prev) => prev + SKILLSSH_PAGE_SIZE,
@@ -645,6 +943,30 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
           </div>
         </div>
 
+        <ConfirmDialog
+          isOpen={pendingInstall !== null}
+          title={t("skills.review.onlineTitle")}
+          message={
+            pendingInstall
+              ? t("skills.review.onlineBody", {
+                  name: pendingInstall.skill.name,
+                  source: `${pendingInstall.skill.repoOwner}/${pendingInstall.skill.repoName}`,
+                  directory: pendingInstall.skill.directory,
+                  app: appLabel(pendingInstall.app),
+                })
+              : ""
+          }
+          confirmText={t("skills.review.installConfirm")}
+          pending={writeBusy}
+          zIndex="top"
+          onConfirm={() => void confirmInstall()}
+          onCancel={() => {
+            if (!writeLockRef.current) {
+              reviewRef.current = false;
+              setPendingInstall(null);
+            }
+          }}
+        />
         {/* 仓库管理面板 */}
         {repoManagerOpen && (
           <RepoManagerPanel
@@ -652,7 +974,11 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
             skills={skills}
             onAdd={handleAddRepo}
             onRemove={handleRemoveRepo}
-            onClose={() => setRepoManagerOpen(false)}
+            busy={writeBusy}
+            discoveryFailed={discoverableError}
+            onClose={() => {
+              if (!writeLockRef.current) setRepoManagerOpen(false);
+            }}
           />
         )}
       </div>
