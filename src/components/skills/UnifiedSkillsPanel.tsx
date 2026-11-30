@@ -578,8 +578,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         message: t("skills.review.updateBody", {
           name: skill.name,
           apps:
-            ([...SKILLS_APP_IDS, "openclaw"] as const)
-              .filter((app) => skill.apps[app])
+            SKILLS_APP_IDS.filter((app) => skill.apps[app])
               .map((app) => APP_ICON_MAP[app].label)
               .join("、") || t("skills.workspace.noApps"),
         }),
