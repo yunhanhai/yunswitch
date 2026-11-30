@@ -3795,6 +3795,7 @@
     "savedNotice": "Channel saved. Check each client’s status.",
     "connectionChanged": "Connection or models will change. URL query values are hidden.",
     "unlinkImpact": "Keep the original client entry and routing references; only remove the shared binding.",
-    "removeImpact": "Remove the channel-generated entry. Current or route-referenced entries cannot be removed."
+    "removeImpact": "Remove the channel-generated entry. Current or route-referenced entries cannot be removed.",
+    "repair": "View status and repair"
   }
 }

@@ -266,7 +266,7 @@ export function UniversalProviderFormModal({
       footer={
         <>
           <Button variant="outline" onClick={requestClose} disabled={isSaving}>
-            {t(failedApps.length ? "common.close" : "common.cancel")}
+            {t(failedApps.length ? "channelWorkbench.repair" : "common.cancel")}
           </Button>
           {preview && !failedApps.length && (
             <Button
@@ -376,7 +376,7 @@ export function UniversalProviderFormModal({
           {errorKey && (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+              className="rounded-lg border border-destructive/40 p-3 text-sm text-red-700 dark:text-red-300"
             >
               {t(errorKey)}
             </p>

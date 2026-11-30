@@ -87,7 +87,7 @@ export function ChannelWorkbenchStatus({
         </Button>
       </div>
       {error ? (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-sm text-red-700 dark:text-red-300">
           {t("channelWorkbench.statusError")}
         </p>
       ) : !status ? (
@@ -152,7 +152,10 @@ export function ChannelWorkbenchStatus({
                   ))}
                 </dl>
                 {(failed.includes(item.app) || item.sync === "drifted") && (
-                  <p role="alert" className="text-sm text-destructive">
+                  <p
+                    role="alert"
+                    className="text-sm text-red-700 dark:text-red-300"
+                  >
                     {t(
                       failed.includes(item.app)
                         ? "channelWorkbench.syncError"
