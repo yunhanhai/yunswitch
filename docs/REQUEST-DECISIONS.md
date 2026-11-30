@@ -22,7 +22,7 @@
 
 ## 验证状态
 
-本机已通过 1628 项代理相关 Rust 测试（含 26 项诊断筛选回归）、7 项前端诊断组件测试、TypeScript、相关 Prettier、Rustfmt、脚本语法及文档链接检查。renderer 生产构建通过；1000px 浅色与 430px 深色合成界面已查看。项目 CI 同范围的严格 Clippy（`cargo clippy --locked -- -D warnings`）通过；额外 `--all-targets` 检查被基线已有的 4 处测试 lint 阻断（routing_groups、deeplink parser、sse 测试），未修改无关代码或降低检查。源码 CI、干净 Windows runner 的真实新包验收尚未运行，不能据此宣称安装包通过。现有 Windows 脚本已补预算来源、状态型一次发送原因、备用继承总期限、交付后失败和界面复制断言。公开 `.9` 包、标签及附件保持原状。
+本机已通过 1628 项代理相关 Rust 测试（含 26 项诊断筛选回归）、7 项前端诊断组件测试、TypeScript、相关 Prettier、Rustfmt、脚本语法及文档链接检查。renderer 生产构建通过；1000px 浅色与 430px 深色合成界面已查看。项目 CI 同范围的严格 Clippy（`cargo clippy --locked -- -D warnings`）通过；额外 `--all-targets` 检查被基线已有的 4 处测试 lint 阻断（routing_groups、deeplink parser、sse 测试），未修改无关代码或降低检查。最终源码 `aa21bb0ab8991d6a02947f29bbf2f7d3d4cddacc` 的 [CI 46370315575](https://github.com/yunhanhai/yunswitch/actions/runs/46370315575) 全部通过，含 154 文件 / 1198 项前端、三平台后端与 WSL2 检查。[Windows 构建验收 46370311440](https://github.com/yunhanhai/yunswitch/actions/runs/46370311440) 已通过 240 项，包含便携和 `.8` 升级 MSI 的诊断、共享渠道次数检查以及最终 Skills 流程。现有 Windows 脚本已补预算来源、状态型一次发送原因、备用继承总期限、交付后失败和界面复制断言。公开 `.9` 包、标签及附件保持原状。
 
 ## 实际包发现的传输竞态
 
@@ -30,4 +30,10 @@
 
 修复将响应读取延后到 Hyper 的请求解析状态准备完成，并在首次写入前标记发送已开始。写入、刷新或响应解析失败后不再进行底层隐式回退；尚未发送前的连接失败仍可沿用原回退。上层对可重放请求的显式重试、状态型请求一次发送保护和选路保持原规则。
 
-回环回归覆盖提前到达的完整响应、损坏或截断响应、空响应关闭，以及 32 个并发请求恰好 32 次发送。完整代理回归 1631 项和项目同范围严格 Clippy 已通过。没有实际注入部分 socket 写入失败，该边界仅由两条发送路径在写入前设置保护的源码核对覆盖。修复后的真实包需重新验收，前一批成功或失败产物不能替代。
+回环回归覆盖提前到达的完整响应、损坏或截断响应、空响应关闭，以及 32 个并发请求恰好 32 次发送。完整代理回归 1631 项和项目同范围严格 Clippy 已通过。没有实际注入部分 socket 写入失败，该边界仅由两条发送路径在写入前设置保护的源码核对覆盖。修复后的新包已通过上述 240 项实际程序验收，原请求次数断言未放宽。前一批 `46366667681` 虽通过，仍不作为修复后产物来源。
+
+## 来源与产物
+
+工作分支 `feat/request-decision-explanations`，审查为 [GitHub #35](https://github.com/yunhanhai/yunswitch/pull/35) / [Gitee !27](https://gitee.com/yunhanhai/yunswitch/pulls/27)。最终包包含独立 Skills PR 集成内容；后续仅文档/合并历史提交须保持产品和验收脚本与 `aa21bb0a` 相同。
+
+运行验收记录：MSI SHA256 `c4d32384e981b5132d35164632549fbc55c043a5a7c587ea4ed3a6bbb2f9b525`，便携 ZIP `a115fe381db0a6b8d672965ba6538955f1b58ad0d6105c4a9f74d334928fe4dd`。本地下载后已核对 MSI/ZIP、sidecar、运行 EXE、内置源码标识、许可证及两项功能验收来源，结果一致。该批为 build-only，未发布新版本或替换公开 `.9`。
