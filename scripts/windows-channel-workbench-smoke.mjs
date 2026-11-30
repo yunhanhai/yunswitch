@@ -158,8 +158,14 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
         ),
       "workbench channel visible",
     );
-    await cdp.evaluate(
-      `(() => { const card = [...document.querySelectorAll('h3')].find(e => e.textContent === 'CI channel workbench').closest('.rounded-xl'); card.querySelector('button:has(svg.lucide-refresh-cw)').click(); })()`,
+    // The outgoing client list keeps its headings until the view transition
+    // finishes. Wait for the actual channel container, not a matching heading.
+    await until(
+      () =>
+        cdp.evaluate(
+          `(() => { const heading = [...document.querySelectorAll('h3')].find(e => e.textContent === 'CI channel workbench' && e.closest('div.rounded-xl')?.querySelector('button:has(svg.lucide-refresh-cw)')); const button = heading?.closest('div.rounded-xl')?.querySelector('button:has(svg.lucide-refresh-cw)'); if (!button) return false; button.click(); return true; })()`,
+        ),
+      "open the channel status after the view transition",
     );
     await until(
       () =>
