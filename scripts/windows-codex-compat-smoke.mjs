@@ -652,6 +652,7 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
     const partialTrace = await latest();
     assert.equal(partialTrace.current.phase, "failed");
     assert.equal(partialTrace.attempts, 1);
+    assert.equal(partialTrace.current.recoveryStopReason, "responseCommitted");
     assert.ok(partialTrace.steps.some((step) => step.phase === "streaming"));
     assert.ok(!JSON.stringify(partialTrace).includes("only-once"));
     check(label + " Codex errors after output never replay text or tools");
@@ -696,6 +697,12 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
     const { schemaVersion, ...exported } = JSON.parse(clipboard.stdout);
     assert.equal(schemaVersion, 1);
     assert.deepEqual(exported, partialTrace);
+    assert.equal(
+      await cdp.evaluate(
+        `Boolean(document.querySelector('[data-diagnostic-id="${partialTrace.id}"] [data-diagnostic-budget]') && document.querySelector('[data-diagnostic-id="${partialTrace.id}"] [data-diagnostic-stop-reason="responseCommitted"]'))`,
+      ),
+      true,
+    );
     await cdp.screenshot(
       `${label.replaceAll(" ", "-")}-request-diagnostics.png`,
     );
@@ -883,6 +890,10 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
       });
       assert.equal(outcome.status, 503, outcome.text);
       assert.equal(hits, 1, "stateful HTTP error was replayed");
+      assert.equal(
+        (await latest()).current.recoveryStopReason,
+        "statefulRequest",
+      );
     }
     check(label + " Codex stateful HTTP errors are never replayed");
 
@@ -1157,6 +1168,13 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
       });
       hits = 0;
       scenario = "diagnostic-failover";
+      await cdp.invoke("update_provider", {
+        app: "codex",
+        provider: {
+          ...provider,
+          meta: { requestBudget: { recoveryTimeoutSecs: 10 } },
+        },
+      });
       assert.equal(
         (
           await send({
@@ -1176,6 +1194,15 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
         ),
       );
       assert.ok(switched.steps.some((step) => step.phase === "failingOver"));
+      assert.deepEqual(switched.current.budget.firstByte, {
+        milliseconds: 1000,
+        source: "application",
+      });
+      assert.equal(switched.current.recoveryStopReason, undefined);
+      assert.deepEqual(switched.current.budget.recovery, {
+        milliseconds: 10000,
+        source: "carriedRecovery",
+      });
       const localLabels = await cdp.invoke(
         "get_request_diagnostic_provider_labels",
         { id: switched.id },
@@ -1230,6 +1257,7 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
         label + " diagnosis records timeout and clears active requests on stop",
       );
     } finally {
+      await cdp.invoke("update_provider", { app: "codex", provider });
       await cdp.invoke("switch_provider", { app: "codex", id: provider.id });
       await cdp.invoke("delete_provider", { app: "codex", id: backup.id });
       await cdp.invoke("remove_from_failover_queue", {

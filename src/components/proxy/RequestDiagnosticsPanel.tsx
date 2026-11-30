@@ -78,6 +78,70 @@ function StepFacts({ step }: { step: RequestStep }) {
   ) : null;
 }
 
+function StepExplanation({ step }: { step: RequestStep }) {
+  const { t, i18n } = useTranslation();
+  const format = (ms: number) => duration(ms, i18n.language);
+  const stopped =
+    step.recoveryStopReason &&
+    (step.phase === "failed" ||
+      step.phase === "timedOut" ||
+      step.phase === "unconfirmed" ||
+      (step.error && step.phase !== "succeeded" && step.phase !== "cancelled"));
+  const limits = ["firstByte", "idle", "nonStreaming", "recovery"] as const;
+
+  return (
+    <>
+      {stopped && (
+        <p
+          data-diagnostic-stop-reason={step.recoveryStopReason}
+          className="text-xs leading-relaxed"
+        >
+          <span className="font-medium">{t(`${key}.recoveryStopped`)} </span>
+          {t(`${key}.stopReasons.${step.recoveryStopReason}`)}
+        </p>
+      )}
+      {step.budget && (
+        <div data-diagnostic-budget className="space-y-1.5 pt-1">
+          <p className="text-xs font-medium">{t(`${key}.budget.title`)}</p>
+          <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
+            {limits.map((name) => {
+              const limit = step.budget?.[name];
+              return limit ? (
+                <div key={name} className="min-w-0">
+                  <dt className="text-muted-foreground">
+                    {t(`${key}.budget.${name}`)}
+                  </dt>
+                  <dd className="break-words leading-relaxed">
+                    <span className="tabular-nums">
+                      {limit.milliseconds === 0
+                        ? t(`${key}.budget.disabled`)
+                        : format(limit.milliseconds)}
+                    </span>
+                    {" · "}
+                    {t(`${key}.budget.sources.${limit.source}`)}
+                  </dd>
+                </div>
+              ) : null;
+            })}
+          </dl>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t(`${key}.budget.attempts`, {
+              providers: step.budget.providerAttemptLimit,
+              retries: step.budget.sameProviderRetryLimit,
+            })}
+            {" · "}
+            {step.budget.rateLimitRetryEnabled
+              ? t(`${key}.budget.rateLimitEnabled`, {
+                  time: format(step.budget.rateLimitWaitLimitMs),
+                })
+              : t(`${key}.budget.rateLimitDisabled`)}
+          </p>
+        </div>
+      )}
+    </>
+  );
+}
+
 function RequestTimeline({ detail }: { detail: RequestDetail }) {
   const { t, i18n } = useTranslation();
   const format = (ms: number) => duration(ms, i18n.language);
@@ -117,6 +181,11 @@ function RequestTimeline({ detail }: { detail: RequestDetail }) {
           {t(`${key}.omitted`, { count: detail.omittedSteps })}
         </p>
       )}
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        {t(
+          `${key}.budget.${detail.steps.some((step) => step.budget) ? "scope" : "notRecorded"}`,
+        )}
+      </p>
       {detail.steps.some((step) => step.providerRef) && (
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -173,6 +242,7 @@ function RequestTimeline({ detail }: { detail: RequestDetail }) {
               </p>
             )}
             <StepFacts step={step} />
+            <StepExplanation step={step} />
           </li>
         ))}
       </ol>
