@@ -284,10 +284,20 @@ pub async fn send_request(
         .as_ref()
         .filter(|cases| !cases.cases.is_empty())
     {
-        // Primary path: use raw write + hyper handshake for exact header casing
+        // Only pre-send failures may fall back. Even a failed write can have
+        // delivered part of the request; retry decisions belong to the caller.
+        let mut request_started = false;
         let result = tokio::time::timeout(
             timeout,
-            send_raw_request(&uri, &method, &headers, original_cases, &body, proxy_url),
+            send_raw_request(
+                &uri,
+                &method,
+                &headers,
+                original_cases,
+                &body,
+                proxy_url,
+                &mut request_started,
+            ),
         )
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?;
@@ -295,11 +305,11 @@ pub async fn send_request(
         match result {
             Ok(resp) => return Ok(resp),
             Err(e) => {
-                if proxy_url.is_some() {
-                    // Don't bypass configured proxy with direct connect fallback
+                if request_started || proxy_url.is_some() {
+                    // Never replay a possibly sent request or bypass a proxy.
                     return Err(e);
                 }
-                log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}");
+                log::warn!("[HyperClient] Raw connection failed before send, falling back to hyper-util: {e}");
                 // Fall through to hyper-util Client
             }
         }
@@ -392,6 +402,7 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
     proxy_url: Option<&str>,
+    request_started: &mut bool,
 ) -> Result<ProxyResponse, ProxyError> {
     use tokio::io::AsyncWriteExt;
 
@@ -427,6 +438,7 @@ async fn send_raw_request(
             .await
             .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
 
+        *request_started = true;
         tls_stream
             .write_all(&raw)
             .await
@@ -440,6 +452,7 @@ async fn send_raw_request(
         do_hyper_response(filtered, method.clone()).await
     } else {
         let mut stream = stream;
+        *request_started = true;
         stream
             .write_all(&raw)
             .await
@@ -723,11 +736,17 @@ where
 /// sends in reply to our raw-written request.
 struct WriteFilter<S> {
     inner: S,
+    dummy_written: bool,
+    read_waker: Option<std::task::Waker>,
 }
 
 impl<S> WriteFilter<S> {
     fn new(inner: S) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            dummy_written: false,
+            read_waker: None,
+        }
     }
 }
 
@@ -737,8 +756,15 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteFilter<S> {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        // Pass reads through to the underlying stream
-        let inner = std::pin::Pin::new(&mut self.get_mut().inner);
+        let this = self.get_mut();
+        // Hyper polls idle reads before dispatching the dummy request. A fast
+        // raw response is already readable then and would look unsolicited.
+        // Expose it only after Hyper advances its own request state by writing.
+        if !this.dummy_written {
+            this.read_waker = Some(cx.waker().clone());
+            return std::task::Poll::Pending;
+        }
+        let inner = std::pin::Pin::new(&mut this.inner);
         inner.poll_read(cx, buf)
     }
 }
@@ -749,7 +775,14 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
         _cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        // Discard all writes — pretend they succeeded
+        let this = self.get_mut();
+        if !buf.is_empty() {
+            this.dummy_written = true;
+            if let Some(waker) = this.read_waker.take() {
+                waker.wake();
+            }
+        }
+        // Only Hyper's dummy writes are discarded, never re-sent upstream.
         std::task::Poll::Ready(Ok(buf.len()))
     }
 
@@ -771,6 +804,159 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn raw_test_server(
+        first_response: Option<&'static [u8]>,
+    ) -> (
+        http::Uri,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}/synthetic", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let hits = requests.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let hits = hits.clone();
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut chunk = [0; 1024];
+                    loop {
+                        let read = socket.read(&mut chunk).await.unwrap();
+                        if read == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&chunk[..read]);
+                        if bytes.windows(4).any(|part| part == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    assert!(bytes.starts_with(b"POST /synthetic HTTP/1.1\r\n"));
+                    assert!(bytes
+                        .windows(b"X-Synthetic-Case: fake-key".len())
+                        .any(|part| part == b"X-Synthetic-Case: fake-key"));
+                    let index = hits.fetch_add(1, Ordering::SeqCst);
+                    let valid =
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                            .as_slice();
+                    let response = if index == 0 {
+                        first_response.unwrap_or(valid)
+                    } else {
+                        valid
+                    };
+                    let _ = socket.write_all(response).await;
+                });
+            }
+        });
+        (uri, requests, task)
+    }
+
+    async fn send_raw_test_request(uri: http::Uri) -> Result<ProxyResponse, ProxyError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "host",
+            http::HeaderValue::from_str(uri.authority().unwrap().as_str()).unwrap(),
+        );
+        headers.insert(
+            "x-synthetic-case",
+            http::HeaderValue::from_static("fake-key"),
+        );
+        let mut extensions = http::Extensions::new();
+        extensions.insert(OriginalHeaderCases {
+            cases: vec![("x-synthetic-case".into(), b"X-Synthetic-Case".to_vec())],
+        });
+        send_request(
+            uri,
+            "synthetic-loopback",
+            http::Method::POST,
+            headers,
+            extensions,
+            Vec::new(),
+            std::time::Duration::from_secs(3),
+            None,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn raw_response_parse_failure_never_sends_a_fallback_request() {
+        use std::sync::atomic::Ordering;
+        for response in [
+            b"INVALID synthetic response\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nContent-Length:".as_slice(),
+            b"".as_slice(),
+        ] {
+            let (uri, hits, server) = raw_test_server(Some(response)).await;
+            let result = send_raw_test_request(uri).await;
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "raw POST must not be replayed by the transport"
+            );
+            assert!(
+                result.is_err(),
+                "malformed, truncated or closed upstream response must remain an error"
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_response_already_buffered_before_hyper_handshake_is_accepted() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 512];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+        });
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"POST /synthetic HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        // Ensure the response is already readable when Hyper first polls its driver.
+        assert!(stream.peek(&mut [0; 1]).await.unwrap() > 0);
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            do_hyper_response(WriteFilter::new(stream), http::Method::POST),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.bytes_with_limit(16).await.unwrap().as_ref(), b"{}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn raw_fast_concurrent_responses_have_one_post_per_request() {
+        use std::sync::atomic::Ordering;
+        let (uri, hits, server) = raw_test_server(None).await;
+        let results =
+            futures::future::join_all((0..32).map(|_| send_raw_test_request(uri.clone()))).await;
+        for result in results {
+            assert_eq!(
+                result.unwrap().bytes_with_limit(16).await.unwrap().as_ref(),
+                b"{}"
+            );
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 32);
+        server.abort();
+    }
 
     fn buffered_with_content_type(content_type: Option<&str>) -> ProxyResponse {
         let mut headers = http::HeaderMap::new();
