@@ -1,4 +1,7 @@
-use super::{DiagnosticError, ErrorClass, Outcome, Reason, RequestGuard, ResponseProtocol};
+use super::{
+    DiagnosticError, ErrorClass, Outcome, Reason, RecoveryStopReason, RequestGuard,
+    ResponseProtocol,
+};
 use axum::{
     body::{Body, Bytes},
     response::Response,
@@ -102,6 +105,11 @@ struct ObservedBody {
 impl ObservedBody {
     fn finish(&mut self, outcome: Outcome) {
         if self.terminal.is_none() {
+            if self.emitted && matches!(outcome, Outcome::Error(_) | Outcome::Unconfirmed(_)) {
+                if let Some(trace) = &self.guard.trace {
+                    trace.recovery_stopped(RecoveryStopReason::ResponseCommitted);
+                }
+            }
             self.terminal = Some(outcome);
             self.inspection = None;
             self.guard.finish(outcome);
@@ -132,11 +140,11 @@ impl HttpBody for ObservedBody {
                         .remaining
                         .and_then(|left| left.checked_sub(bytes.len() as u64));
                     if this.sse && !this.emitted {
-                        this.emitted = true;
                         if let Some(trace) = &this.guard.trace {
                             trace.streaming();
                         }
                     }
+                    this.emitted = true;
                     if let Some(outcome) = this
                         .inspection
                         .as_mut()
@@ -1048,6 +1056,40 @@ mod tests {
         response.into_body().collect().await.unwrap();
         assert_eq!(store.lock().totals.succeeded, 0);
         assert_eq!(store.lock().totals.failed, 1);
+    }
+
+    #[tokio::test]
+    async fn delivered_lifecycle_text_reasoning_and_tool_frames_explain_no_replay() {
+        for event in [
+            json!({"type":"response.created"}),
+            json!({"type":"response.output_text.delta","delta":"private output"}),
+            json!({"type":"response.reasoning_text.delta","delta":"private reasoning"}),
+            json!({"type":"response.function_call_arguments.delta","delta":"private tool"}),
+        ] {
+            let (store, response) = tracked_response(
+                Body::from(frame(event)),
+                "text/event-stream",
+                ResponseProtocol::Responses,
+            );
+            response.into_body().collect().await.unwrap();
+            let row = &store.snapshot().recent[0];
+            assert_eq!(
+                row.current.recovery_stop_reason,
+                Some(RecoveryStopReason::ResponseCommitted)
+            );
+            assert_eq!(row.current.error.unwrap().class, ErrorClass::Incomplete);
+            assert!(!serde_json::to_string(row).unwrap().contains("private"));
+        }
+        let (store, response) = tracked_response(
+            Body::empty(),
+            "text/event-stream",
+            ResponseProtocol::Responses,
+        );
+        response.into_body().collect().await.unwrap();
+        assert_eq!(
+            store.snapshot().recent[0].current.recovery_stop_reason,
+            None
+        );
     }
 
     #[tokio::test]

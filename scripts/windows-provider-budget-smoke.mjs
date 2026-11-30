@@ -222,7 +222,14 @@ export async function exerciseProviderBudgets(cdp, { check, until, label }) {
 
     assert.equal((await send()).status, 504);
     assert.equal(hits, 1);
-    assert.equal((await latest()).current.phase, "timedOut");
+    const timedOut = await latest();
+    assert.equal(timedOut.current.phase, "timedOut");
+    assert.deepEqual(timedOut.current.budget.nonStreaming, {
+      milliseconds: 1000,
+      source: "providerOverride",
+    });
+    assert.equal(timedOut.current.budget.providerAttemptLimit, 1);
+    assert.equal(timedOut.current.budget.sameProviderRetryLimit, 2);
     check(`${label} provider timeout applies with failover disabled`);
 
     mode = "retry";
@@ -233,6 +240,11 @@ export async function exerciseProviderBudgets(cdp, { check, until, label }) {
     const trace = await latest();
     assert.equal(trace.current.error.class, "recoveryBudget");
     assert.equal(trace.current.phase, "timedOut");
+    assert.equal(trace.current.recoveryStopReason, "recoveryBudgetExhausted");
+    assert.deepEqual(trace.current.budget.recovery, {
+      milliseconds: 3000,
+      source: "providerOverride",
+    });
     assert.ok(
       !JSON.stringify(trace).includes("synthetic-private-budget-error"),
     );
@@ -263,7 +275,13 @@ export async function exerciseProviderBudgets(cdp, { check, until, label }) {
     }
     assert.equal(failed, true);
     assert.equal(hits, 1);
-    assert.equal((await latest()).current.phase, "timedOut");
+    const streamed = await latest();
+    assert.equal(streamed.current.phase, "timedOut");
+    assert.equal(streamed.current.recoveryStopReason, "responseCommitted");
+    assert.deepEqual(streamed.current.budget.idle, {
+      milliseconds: 1000,
+      source: "providerOverride",
+    });
     check(`${label} provider stream idle timeout never replays output`);
 
     mode = "retry";

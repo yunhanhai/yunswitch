@@ -1,5 +1,9 @@
 //! Per-provider overrides and one monotonic, output-before deadline per request.
-use super::{handler_context::StreamingTimeoutConfig, ProxyError};
+use super::{
+    diagnostics::{BudgetSource, BudgetValue},
+    handler_context::StreamingTimeoutConfig,
+    ProxyError,
+};
 use crate::provider::Provider;
 use std::{
     future::Future,
@@ -37,8 +41,14 @@ pub(crate) struct RecoveryBudget(Arc<RecoveryState>);
 
 struct RecoveryState {
     started: Instant,
-    deadline: Mutex<Option<Instant>>,
+    deadline: Mutex<Option<RecoveryDeadline>>,
     changed: Notify,
+}
+
+struct RecoveryDeadline {
+    at: Instant,
+    // A process-local opaque reference; never retain a user-defined identifier.
+    provider_ref: String,
 }
 
 impl RecoveryBudget {
@@ -59,8 +69,14 @@ impl RecoveryBudget {
         };
         let candidate = self.0.started + Duration::from_secs(seconds);
         let mut deadline = self.0.deadline.lock().unwrap_or_else(|e| e.into_inner());
-        if deadline.is_none_or(|current| candidate < current) {
-            *deadline = Some(candidate);
+        if deadline
+            .as_ref()
+            .is_none_or(|current| candidate < current.at)
+        {
+            *deadline = Some(RecoveryDeadline {
+                at: candidate,
+                provider_ref: super::diagnostics::provider_ref("budget", &provider.id),
+            });
             self.0.changed.notify_one();
         }
     }
@@ -74,7 +90,27 @@ impl RecoveryBudget {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        *self.0.deadline.lock().unwrap_or_else(|e| e.into_inner())
+        self.0
+            .deadline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|deadline| deadline.at)
+    }
+
+    pub(crate) fn diagnostic(&self, provider: &Provider) -> Option<BudgetValue> {
+        let deadline = self.0.deadline.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = deadline.as_ref()?;
+        Some(BudgetValue {
+            milliseconds: deadline.at.duration_since(self.0.started).as_millis() as u64,
+            source: if deadline.provider_ref
+                == super::diagnostics::provider_ref("budget", &provider.id)
+            {
+                BudgetSource::ProviderOverride
+            } else {
+                BudgetSource::CarriedRecovery
+            },
+        })
     }
 
     pub(crate) fn check(&self) -> Result<(), ProxyError> {
@@ -172,12 +208,56 @@ mod tests {
         first.constrain(&provider(1));
         assert!(first.deadline().unwrap() < original);
         assert!(second.deadline().is_none());
-        first.0.deadline.lock().unwrap().replace(Instant::now());
+        first.0.deadline.lock().unwrap().as_mut().unwrap().at = Instant::now();
         assert!(matches!(
             first.run(std::future::pending::<()>()).await,
             Err(ProxyError::RecoveryBudgetExceeded)
         ));
         assert_eq!(second.run(async { 42 }).await.unwrap(), 42);
+    }
+
+    #[test]
+    fn diagnostic_reports_the_provider_that_actually_established_the_deadline() {
+        let budget = RecoveryBudget::new();
+        let first = provider(10);
+        let mut fallback = provider(30);
+        fallback.id = "fallback".into();
+        budget.constrain(&first);
+        assert_eq!(
+            budget.diagnostic(&first).unwrap(),
+            BudgetValue {
+                milliseconds: 10_000,
+                source: BudgetSource::ProviderOverride,
+            }
+        );
+        budget.constrain(&fallback);
+        assert_eq!(
+            budget.diagnostic(&fallback).unwrap(),
+            BudgetValue {
+                milliseconds: 10_000,
+                source: BudgetSource::CarriedRecovery,
+            }
+        );
+        fallback
+            .meta
+            .as_mut()
+            .unwrap()
+            .request_budget
+            .as_mut()
+            .unwrap()
+            .recovery_timeout_secs = Some(5);
+        budget.constrain(&fallback);
+        assert_eq!(
+            budget.diagnostic(&fallback).unwrap(),
+            BudgetValue {
+                milliseconds: 5000,
+                source: BudgetSource::ProviderOverride,
+            }
+        );
+        assert_eq!(
+            budget.diagnostic(&first).unwrap().source,
+            BudgetSource::CarriedRecovery
+        );
     }
 
     #[tokio::test]

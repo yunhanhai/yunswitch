@@ -3197,7 +3197,7 @@
       "omitted_one": "{{count}} earlier step was omitted.",
       "omitted_other": "{{count}} earlier steps were omitted.",
       "copy": "Copy redacted summary",
-      "copyScope": "Includes the local request ID, application, provider references, model labels, attempts, states, timings and error categories. Credentials, request and response content, and upstream error messages are excluded.",
+      "copyScope": "Includes the local request ID, application, provider references, model labels, attempts, states, timings, effective budgets and their sources, recovery stop reasons and error categories. Credentials, request and response content, and upstream error messages are excluded.",
       "copied": "Summary copied.",
       "copyFailed": "Could not copy the summary.",
       "waitingHint": "Requests waiting to recover from a 429. Open Request diagnostics for the reason and timing of each wait.",
@@ -3248,7 +3248,37 @@
         "internal": "Local proxy error",
         "recoveryBudget": "Budget before output exhausted"
       },
-      "recoveryBudgetRemaining": "Budget before output remaining: {{time}}"
+      "recoveryBudgetRemaining": "Budget before output remaining: {{time}}",
+      "recoveryStopped": "Recovery stopped:",
+      "stopReasons": {
+        "statefulRequest": "The stateful request is sent once to avoid duplicate execution.",
+        "responseCommitted": "Response delivery has started; replay could duplicate the request.",
+        "nonRetryable": "This error is not eligible for automatic retry or provider failover.",
+        "accountRoute": "Further recovery stops under this account route’s rules; the request will not switch providers.",
+        "recoveryBudgetExhausted": "The total budget before output has been exhausted.",
+        "providerAttemptLimit": "The provider attempt limit for this request has been reached.",
+        "noMoreCandidates": "No further provider is available on the current route."
+      },
+      "budget": {
+        "title": "Effective budget at this step",
+        "firstByte": "Initial response wait limit",
+        "idle": "Stream idle limit",
+        "nonStreaming": "Non-streaming response stage limit",
+        "recovery": "Total budget before output (from request start)",
+        "disabled": "This stage limit is not enabled",
+        "attempts": "Up to {{providers}} providers; up to {{retries}} extra retries for transient failures at the same provider",
+        "rateLimitEnabled": "429 wait and retry enabled; planned wait limit per retry: {{time}}",
+        "rateLimitDisabled": "429 wait and retry disabled",
+        "scope": "Shows the stage limits actually used by the local proxy and their sources. The total budget before output includes sends, waits and retries, and does not restart on failover. Transport and client timeouts may still apply; these limits do not guarantee a retry.",
+        "notRecorded": "An effective budget was not captured for this record. This does not establish whether limits were enabled.",
+        "sources": {
+          "providerOverride": "Provider override",
+          "application": "Application settings",
+          "disabled": "Application stage limit disabled",
+          "recoveryRemaining": "Limited by the remaining budget before output",
+          "carriedRecovery": "Deadline carried from an earlier attempt"
+        }
+      }
     },
     "resilience": {
       "todayFailovers": "Failovers today",

@@ -157,6 +157,211 @@ fn error(result: Result<ForwardResult, ForwardError>) -> ProxyError {
     }
 }
 
+async fn failure_diagnostic(
+    fwd: &RequestForwarder,
+    app: AppType,
+    body: Value,
+    providers: Vec<Provider>,
+) -> Value {
+    use super::super::diagnostics::{self, Diagnostics, ResponseProtocol};
+    let store = Arc::new(Diagnostics::default());
+    store.start();
+    let request = axum::extract::Request::new(axum::body::Body::empty());
+    let app_type = app.as_str().to_owned();
+    let result = diagnostics::track(
+        store.clone(),
+        &app_type,
+        ResponseProtocol::Http,
+        request,
+        |request| async move {
+            let (parts, _) = request.into_parts();
+            match fwd
+                .forward_with_retry(
+                    &app,
+                    http::Method::POST,
+                    if app == AppType::Codex {
+                        "/v1/responses"
+                    } else {
+                        "/v1/messages"
+                    },
+                    body,
+                    HeaderMap::new(),
+                    parts.extensions,
+                    providers,
+                )
+                .await
+            {
+                Ok(_) => panic!("synthetic request should fail"),
+                Err(error) => Err(error.error),
+            }
+        },
+    )
+    .await;
+    assert!(result.is_err());
+    serde_json::to_value(store.snapshot()).unwrap()["recent"][0].clone()
+}
+
+#[tokio::test]
+async fn diagnostics_explain_stateful_protection_and_effective_stream_budget() {
+    let (base, hits, task) = spawn_flaky_upstream(usize::MAX).await;
+    let mut provider = codex_api_provider("private-provider-key", &base);
+    provider
+        .meta
+        .get_or_insert_with(Default::default)
+        .request_budget = Some(ProviderRequestBudget {
+        first_byte_timeout_secs: Some(2),
+        idle_timeout_secs: Some(3),
+        recovery_timeout_secs: Some(10),
+        ..Default::default()
+    });
+    let fwd = test_forwarder(Duration::ZERO, Duration::ZERO).with_same_provider_retry(5, 1, 1);
+    let row = failure_diagnostic(&fwd, AppType::Codex, json!({"model":"private-model-key","stream":true,"previous_response_id":"private-session","input":"private-prompt"}), vec![provider]).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(row["current"]["recoveryStopReason"], "statefulRequest");
+    assert_eq!(row["current"]["error"]["httpStatus"], 503);
+    let budget = &row["current"]["budget"];
+    assert_eq!(
+        budget["firstByte"],
+        json!({"milliseconds":2000,"source":"providerOverride"})
+    );
+    assert_eq!(
+        budget["idle"],
+        json!({"milliseconds":3000,"source":"providerOverride"})
+    );
+    assert_eq!(
+        budget["recovery"],
+        json!({"milliseconds":10000,"source":"providerOverride"})
+    );
+    assert_eq!(budget["sameProviderRetryLimit"], 5);
+    assert!(budget.get("nonStreaming").is_none());
+    assert!(!row.to_string().contains("private-"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn diagnostics_explain_fallback_deadline_and_distinguish_candidate_and_attempt_limits() {
+    let (base, hits, task) = spawn_flaky_upstream(usize::MAX).await;
+    for limit in [1, 2] {
+        let mut fwd = test_forwarder(Duration::from_secs(8), Duration::ZERO);
+        fwd.max_attempts = limit;
+        let first = budget_provider(
+            "first",
+            &base,
+            ProviderRequestBudget {
+                recovery_timeout_secs: Some(10),
+                ..Default::default()
+            },
+        );
+        let fallback = claude_provider_at("fallback", &base);
+        let row = failure_diagnostic(
+            &fwd,
+            AppType::Claude,
+            json!({"model":"synthetic","messages":[],"max_tokens":8}),
+            vec![first, fallback],
+        )
+        .await;
+        let current = &row["current"];
+        assert_eq!(
+            current["recoveryStopReason"],
+            if limit == 1 {
+                "providerAttemptLimit"
+            } else {
+                "noMoreCandidates"
+            }
+        );
+        assert_eq!(
+            current["budget"]["nonStreaming"],
+            json!({"milliseconds":8000,"source":"application"})
+        );
+        assert_eq!(
+            current["budget"]["recovery"]["source"],
+            if limit == 1 {
+                "providerOverride"
+            } else {
+                "carriedRecovery"
+            }
+        );
+        assert_eq!(row["attempts"], limit);
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    task.abort();
+}
+
+#[tokio::test]
+async fn diagnostics_explain_budget_expiration_and_disabled_application_timeout() {
+    let (base, _, task) = spawn_flaky_upstream(usize::MAX).await;
+    let body = json!({"model":"synthetic","messages":[],"max_tokens":8});
+    let fwd = test_forwarder(Duration::ZERO, Duration::ZERO);
+    let row = failure_diagnostic(
+        &fwd,
+        AppType::Claude,
+        body.clone(),
+        vec![claude_provider_at("disabled", &base)],
+    )
+    .await;
+    assert_eq!(
+        row["current"]["budget"]["nonStreaming"],
+        json!({"milliseconds":0,"source":"disabled"})
+    );
+    let fwd = fwd.with_same_provider_retry(2, 5000, 5000);
+    let provider = budget_provider(
+        "budgeted",
+        &base,
+        ProviderRequestBudget {
+            recovery_timeout_secs: Some(1),
+            ..Default::default()
+        },
+    );
+    let row = failure_diagnostic(&fwd, AppType::Claude, body, vec![provider]).await;
+    assert_eq!(row["current"]["phase"], "timedOut");
+    assert_eq!(
+        row["current"]["recoveryStopReason"],
+        "recoveryBudgetExhausted"
+    );
+    assert_eq!(
+        row["current"]["budget"]["nonStreaming"]["source"],
+        "recoveryRemaining"
+    );
+    assert_eq!(row["current"]["recoveryBudgetRemainingMs"], 0);
+    task.abort();
+}
+
+#[tokio::test]
+async fn diagnostics_distinguish_account_route_and_non_retryable_request() {
+    let (base, task) = serve(axum::Router::new().fallback(|| async {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "private synthetic upstream error",
+        )
+    }))
+    .await;
+    let fwd = test_forwarder(Duration::ZERO, Duration::ZERO).with_same_provider_retry(5, 1, 1);
+    let ordinary = failure_diagnostic(
+        &fwd,
+        AppType::Claude,
+        json!({"model":"synthetic","messages":[],"max_tokens":8}),
+        vec![claude_provider_at("ordinary", &base)],
+    )
+    .await;
+    assert_eq!(ordinary["current"]["recoveryStopReason"], "nonRetryable");
+    assert_eq!(ordinary["attempts"], 1);
+    assert!(!ordinary.to_string().contains("private synthetic"));
+    // Missing client account authorization is rejected before any upstream send.
+    let mut official = codex_api_provider("codex-official", &base);
+    official.category = Some("official".into());
+    let account = failure_diagnostic(
+        &fwd,
+        AppType::Codex,
+        json!({"model":"synthetic","input":"synthetic"}),
+        vec![official],
+    )
+    .await;
+    assert_eq!(account["current"]["recoveryStopReason"], "accountRoute");
+    assert_eq!(account["attempts"], 0);
+    assert_eq!(account["current"]["error"]["class"], "authentication");
+    task.abort();
+}
+
 #[tokio::test]
 async fn provider_nonstream_budget_covers_headers_and_body_with_failover_disabled() {
     for late_body in [false, true] {

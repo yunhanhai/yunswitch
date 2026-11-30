@@ -86,6 +86,53 @@ pub(crate) enum ErrorClass {
     Internal,
 }
 
+/// Only resolved local policy values and finite provenance labels cross IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum BudgetSource {
+    ProviderOverride,
+    Application,
+    Disabled,
+    RecoveryRemaining,
+    CarriedRecovery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BudgetValue {
+    pub(crate) milliseconds: u64,
+    pub(crate) source: BudgetSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RequestBudget {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) first_byte: Option<BudgetValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) idle: Option<BudgetValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) non_streaming: Option<BudgetValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery: Option<BudgetValue>,
+    pub(crate) provider_attempt_limit: usize,
+    pub(crate) same_provider_retry_limit: u32,
+    pub(crate) rate_limit_retry_enabled: bool,
+    pub(crate) rate_limit_wait_limit_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RecoveryStopReason {
+    StatefulRequest,
+    ResponseCommitted,
+    NonRetryable,
+    AccountRoute,
+    RecoveryBudgetExhausted,
+    ProviderAttemptLimit,
+    NoMoreCandidates,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DiagnosticError {
@@ -179,6 +226,10 @@ pub(crate) struct Step {
     wait_limit_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_budget_remaining_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budget: Option<RequestBudget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_stop_reason: Option<RecoveryStopReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<DiagnosticError>,
 }
@@ -287,6 +338,8 @@ impl Record {
         let provider_ref = current.provider_ref.clone();
         let model = current.model.clone();
         let recovery_budget_remaining_ms = current.recovery_budget_remaining_ms;
+        let budget = current.budget;
+        let recovery_stop_reason = current.recovery_stop_reason;
         if self.steps.len() >= MAX_STEPS {
             // Keep the start and the latest steps, including the outcome.
             self.steps.remove(1);
@@ -303,6 +356,8 @@ impl Record {
             planned_wait_ms: None,
             wait_limit_ms: None,
             recovery_budget_remaining_ms,
+            budget,
+            recovery_stop_reason,
             error: None,
         });
         self.current()
@@ -394,7 +449,11 @@ impl Registry {
             Outcome::Cancelled(reason) => (Phase::Cancelled, Some(reason), None),
             Outcome::Unconfirmed(reason) => (Phase::Unconfirmed, Some(reason), None),
         };
-        record.advance(phase, reason).error = error;
+        let terminal = record.advance(phase, reason);
+        terminal.error = error;
+        if matches!(outcome, Outcome::Success | Outcome::Cancelled(_)) {
+            terminal.recovery_stop_reason = None;
+        }
         record.ended = Some(Instant::now());
         if self.recent.len() == MAX_RECENT {
             self.recent.pop_back();
@@ -482,6 +541,8 @@ impl Diagnostics {
                     planned_wait_ms: None,
                     wait_limit_ms: None,
                     recovery_budget_remaining_ms: None,
+                    budget: None,
+                    recovery_stop_reason: None,
                     error: None,
                 }]),
                 omitted_steps: 0,
@@ -586,6 +647,8 @@ impl RequestTrace {
             current.provider_ref = Some(reference);
             current.model = None;
             current.recovery_budget_remaining_ms = None;
+            current.budget = None;
+            current.recovery_stop_reason = None;
         });
     }
 
@@ -611,6 +674,7 @@ impl RequestTrace {
             };
             current.attempt = attempt;
             current.model = model;
+            current.recovery_stop_reason = None;
         });
     }
 
@@ -634,6 +698,14 @@ impl RequestTrace {
 
     pub(crate) fn recovery_budget(&self, remaining_ms: Option<u64>) {
         self.update(|record| record.current().recovery_budget_remaining_ms = remaining_ms);
+    }
+
+    pub(crate) fn budget(&self, budget: RequestBudget) {
+        self.update(|record| record.current().budget = Some(budget));
+    }
+
+    pub(crate) fn recovery_stopped(&self, reason: RecoveryStopReason) {
+        self.update(|record| record.current().recovery_stop_reason = Some(reason));
     }
 
     fn streaming(&self) {
@@ -792,6 +864,56 @@ mod tests {
         let text = serde_json::to_string(&row).unwrap();
         assert!(text.contains("recoveryBudgetRemainingMs"));
         assert!(!text.contains("synthetic-private"));
+    }
+
+    #[tokio::test]
+    async fn budget_facts_follow_steps_but_provider_and_new_send_clear_stale_stop_reasons() {
+        let store = Arc::new(Diagnostics::default());
+        store.start();
+        let mut request = store.begin("codex").unwrap();
+        let trace = request.trace.as_ref().unwrap();
+        let id = trace.id.clone();
+        let budget = RequestBudget {
+            first_byte: None,
+            idle: None,
+            non_streaming: Some(BudgetValue {
+                milliseconds: 0,
+                source: BudgetSource::Disabled,
+            }),
+            recovery: None,
+            provider_attempt_limit: 2,
+            same_provider_retry_limit: 1,
+            rate_limit_retry_enabled: true,
+            rate_limit_wait_limit_ms: 5000,
+        };
+        trace.provider("fake-private-key", false);
+        trace.budget(budget);
+        trace.send(Some("private-prompt"));
+        trace.recovery_stopped(RecoveryStopReason::NonRetryable);
+        trace.step(Phase::Retrying, Reason::TransientBackoff, Some(1), None);
+        trace.send(Some("private-prompt"));
+        let row = store.detail(&id).unwrap();
+        assert_eq!(row.summary.current.budget, Some(budget));
+        assert_eq!(row.summary.current.recovery_stop_reason, None);
+        trace.recovery_stopped(RecoveryStopReason::NonRetryable);
+        trace.provider("fake-fallback-key", true);
+        let row = store.detail(&id).unwrap();
+        assert_eq!(row.summary.current.budget, None);
+        assert_eq!(row.summary.current.recovery_stop_reason, None);
+        trace.budget(budget);
+        trace.send(None);
+        trace.recovery_stopped(RecoveryStopReason::NoMoreCandidates);
+        request.finish(Outcome::Error(DiagnosticError::http(503)));
+        let row = store.detail(&id).unwrap();
+        assert_eq!(row.summary.current.budget, Some(budget));
+        assert_eq!(
+            row.summary.current.recovery_stop_reason,
+            Some(RecoveryStopReason::NoMoreCandidates)
+        );
+        let encoded = serde_json::to_string(&row).unwrap();
+        assert!(!encoded.contains("fake-private"));
+        assert!(!encoded.contains("fake-fallback"));
+        assert!(!encoded.contains("private-prompt"));
     }
 
     #[tokio::test]

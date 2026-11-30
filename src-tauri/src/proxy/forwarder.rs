@@ -6,7 +6,10 @@ use super::hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES};
 use super::{
     body_filter::filter_private_params_with_whitelist,
     content_encoding::{decompress_body_with_limit, get_content_encoding},
-    diagnostics::{DiagnosticError, ErrorClass, Phase, Reason, RequestTrace},
+    diagnostics::{
+        BudgetSource, BudgetValue, DiagnosticError, ErrorClass, Phase, Reason, RecoveryStopReason,
+        RequestBudget, RequestTrace,
+    },
     error::*,
     failover_switch::FailoverSwitchManager,
     json_canonical::{canonicalize_value, short_value_hash},
@@ -241,6 +244,8 @@ pub struct RequestForwarder {
     non_streaming_timeout: std::time::Duration,
     /// 流式请求响应头等待超时（秒）
     streaming_first_byte_timeout: std::time::Duration,
+    /// Retained for diagnostics; response delivery uses RequestContext's same value.
+    streaming_idle_timeout: u64,
     /// 单个客户端请求最多尝试的 provider 数。
     ///
     /// 由 `AppProxyConfig.max_retries` (UI: "请求失败时的重试次数, 0-10") 派生：
@@ -329,7 +334,7 @@ impl RequestForwarder {
         session_id: String,
         session_client_provided: bool,
         streaming_first_byte_timeout: u64,
-        _streaming_idle_timeout: u64,
+        streaming_idle_timeout: u64,
         rectifier_config: RectifierConfig,
         optimizer_config: OptimizerConfig,
         copilot_optimizer_config: CopilotOptimizerConfig,
@@ -358,6 +363,7 @@ impl RequestForwarder {
             streaming_first_byte_timeout: std::time::Duration::from_secs(
                 streaming_first_byte_timeout,
             ),
+            streaming_idle_timeout,
             max_attempts,
             rate_limit_retry_enabled,
             rate_limit_max_wait_secs,
@@ -773,6 +779,7 @@ impl RequestForwarder {
             Err(error) => {
                 if let Some(trace) = &trace {
                     trace.recovery_budget(Some(0));
+                    trace.recovery_stopped(RecoveryStopReason::RecoveryBudgetExhausted);
                     trace.note_error((&error).into());
                 }
                 let mut status = self.status.write().await;
@@ -783,6 +790,13 @@ impl RequestForwarder {
                 })
             }
         };
+        if matches!(&result, Err(error) if matches!(error.error, ProxyError::RecoveryBudgetExceeded))
+        {
+            if let Some(trace) = &trace {
+                trace.recovery_budget(Some(0));
+                trace.recovery_stopped(RecoveryStopReason::RecoveryBudgetExhausted);
+            }
+        }
         // 把 guard 注入到 Ok 结果，让它随响应一起流转到 response_processor，
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
@@ -824,6 +838,9 @@ impl RequestForwarder {
         let trace = extensions.get::<RequestTrace>();
 
         if providers.is_empty() {
+            if let Some(trace) = trace {
+                trace.recovery_stopped(RecoveryStopReason::NoMoreCandidates);
+            }
             return Err(ForwardError {
                 error: ProxyError::NoAvailableProvider,
                 provider: None,
@@ -833,6 +850,7 @@ impl RequestForwarder {
         let mut last_error = None;
         let mut last_provider = None;
         let mut attempted_providers = 0usize;
+        let mut reached_attempt_limit = false;
 
         // 单 Provider 场景下跳过熔断器检查（故障转移关闭时）
         let bypass_circuit_breaker = providers.len() == 1;
@@ -848,6 +866,7 @@ impl RequestForwarder {
             // 上限检查：尊重用户在 AppProxyConfig.max_retries 上配置的「重试次数」。
             // 放在熔断器 allow 检查之前，避免在已经超限时还占用 HalfOpen 探测名额。
             if attempted_providers >= self.max_attempts {
+                reached_attempt_limit = true;
                 log::warn!(
                     "[{app_type_str}] 已达最大尝试次数上限 ({}/{}), 停止故障转移",
                     attempted_providers,
@@ -1123,6 +1142,9 @@ impl RequestForwarder {
                 }
                 Err(e) => {
                     if !can_replay {
+                        if let Some(trace) = trace {
+                            trace.recovery_stopped(RecoveryStopReason::StatefulRequest);
+                        }
                         self.record_provider_failure(provider, app_type_str, &mut permit, &e)
                             .await;
                         let mut status = self.status.write().await;
@@ -1255,6 +1277,10 @@ impl RequestForwarder {
                                         )
                                         .await
                                     {
+                                        if let Some(trace) = trace {
+                                            trace
+                                                .recovery_stopped(RecoveryStopReason::NonRetryable);
+                                        }
                                         return Err(err);
                                     }
                                     continue;
@@ -1271,6 +1297,9 @@ impl RequestForwarder {
                         ) {
                             // 已经重试过：直接返回错误（不可重试客户端错误）
                             if rectifier_retried {
+                                if let Some(trace) = trace {
+                                    trace.recovery_stopped(RecoveryStopReason::NonRetryable);
+                                }
                                 log::warn!("[{app_type_str}] [RECT-005] 整流器已触发过，不再重试");
                                 // 释放 HalfOpen permit（不记录熔断器，这是客户端兼容性问题）
                                 permit.release();
@@ -1401,6 +1430,11 @@ impl RequestForwarder {
                                             )
                                             .await
                                         {
+                                            if let Some(trace) = trace {
+                                                trace.recovery_stopped(
+                                                    RecoveryStopReason::NonRetryable,
+                                                );
+                                            }
                                             return Err(err);
                                         }
                                         continue;
@@ -1419,6 +1453,9 @@ impl RequestForwarder {
                         ) {
                             // 已经重试过：直接返回错误（不可重试客户端错误）
                             if budget_rectifier_retried {
+                                if let Some(trace) = trace {
+                                    trace.recovery_stopped(RecoveryStopReason::NonRetryable);
+                                }
                                 log::warn!(
                                     "[{app_type_str}] [RECT-013] budget 整流器已触发过，不再重试"
                                 );
@@ -1433,6 +1470,9 @@ impl RequestForwarder {
 
                             let budget_rectified = rectify_thinking_budget(&mut provider_body);
                             if !budget_rectified.applied {
+                                if let Some(trace) = trace {
+                                    trace.recovery_stopped(RecoveryStopReason::NonRetryable);
+                                }
                                 log::warn!(
                                     "[{app_type_str}] [RECT-014] budget 整流器触发但无可整流内容，不做无意义重试"
                                 );
@@ -1542,6 +1582,10 @@ impl RequestForwarder {
                                         )
                                         .await
                                     {
+                                        if let Some(trace) = trace {
+                                            trace
+                                                .recovery_stopped(RecoveryStopReason::NonRetryable);
+                                        }
                                         return Err(err);
                                     }
                                     continue;
@@ -1551,6 +1595,9 @@ impl RequestForwarder {
                     }
 
                     if signature_rectifier_non_retryable_client_error {
+                        if let Some(trace) = trace {
+                            trace.recovery_stopped(RecoveryStopReason::NonRetryable);
+                        }
                         permit.release();
                         let mut status = self.status.write().await;
                         status.last_error = Some(summarize_proxy_error(&e));
@@ -1593,6 +1640,18 @@ impl RequestForwarder {
                             continue;
                         }
                         ErrorCategory::NonRetryable | ErrorCategory::ClientAbort => {
+                            if let Some(trace) = trace {
+                                trace.recovery_stopped(
+                                    if super::providers::is_codex_official_provider(provider)
+                                        || (provider.is_xai_oauth()
+                                            && matches!(&e, ProxyError::AuthError(_)))
+                                    {
+                                        RecoveryStopReason::AccountRoute
+                                    } else {
+                                        RecoveryStopReason::NonRetryable
+                                    },
+                                );
+                            }
                             // 不可重试：客户端层错误或客户端断连 → 不污染健康度，仅释放 HalfOpen permit
                             permit.release();
                             {
@@ -1607,6 +1666,14 @@ impl RequestForwarder {
                     }
                 }
             }
+        }
+
+        if let Some(trace) = trace {
+            trace.recovery_stopped(if reached_attempt_limit {
+                RecoveryStopReason::ProviderAttemptLimit
+            } else {
+                RecoveryStopReason::NoMoreCandidates
+            });
         }
 
         if attempted_providers == 0 {
@@ -1688,6 +1755,63 @@ impl RequestForwarder {
         };
         let forwarder = scoped.as_ref().unwrap_or(self);
         let streaming = is_streaming_request(endpoint, body, headers);
+        if let Some(trace) = extensions.get::<RequestTrace>() {
+            // Record resolved values without altering any execution budget.
+            let stage = |value: Duration, explicit: Option<u32>, inherited: Duration| BudgetValue {
+                milliseconds: value.as_millis().try_into().unwrap_or(u64::MAX),
+                source: if super::request_budget::seconds(explicit).is_some() {
+                    BudgetSource::ProviderOverride
+                } else if value.is_zero() {
+                    BudgetSource::Disabled
+                } else if inherited.is_zero() && remaining.is_some() {
+                    BudgetSource::RecoveryRemaining
+                } else {
+                    BudgetSource::Application
+                },
+            };
+            let idle = super::request_budget::streaming(
+                provider,
+                super::handler_context::StreamingTimeoutConfig {
+                    first_byte_timeout: self.streaming_first_byte_timeout.as_secs(),
+                    idle_timeout: self.streaming_idle_timeout,
+                },
+            );
+            trace.budget(RequestBudget {
+                first_byte: streaming.then(|| {
+                    stage(
+                        forwarder.streaming_first_byte_timeout,
+                        settings.and_then(|value| value.first_byte_timeout_secs),
+                        self.streaming_first_byte_timeout,
+                    )
+                }),
+                idle: streaming.then(|| BudgetValue {
+                    milliseconds: idle.idle_timeout.saturating_mul(1000),
+                    source: if super::request_budget::seconds(
+                        settings.and_then(|value| value.idle_timeout_secs),
+                    )
+                    .is_some()
+                    {
+                        BudgetSource::ProviderOverride
+                    } else if idle.idle_timeout == 0 {
+                        BudgetSource::Disabled
+                    } else {
+                        BudgetSource::Application
+                    },
+                }),
+                non_streaming: (!streaming).then(|| {
+                    stage(
+                        forwarder.non_streaming_timeout,
+                        settings.and_then(|value| value.non_streaming_timeout_secs),
+                        self.non_streaming_timeout,
+                    )
+                }),
+                recovery: recovery.and_then(|value| value.diagnostic(provider)),
+                provider_attempt_limit: self.max_attempts,
+                same_provider_retry_limit: self.same_provider_retries,
+                rate_limit_retry_enabled: self.rate_limit_retry_enabled,
+                rate_limit_wait_limit_ms: self.rate_limit_max_wait_secs.saturating_mul(1000),
+            });
+        }
         let explicit_timeout = settings.and_then(|budget| {
             super::request_budget::seconds(if streaming {
                 budget.first_byte_timeout_secs
@@ -4682,6 +4806,7 @@ mod tests {
             copilot_optimizer_config: CopilotOptimizerConfig::default(),
             non_streaming_timeout,
             streaming_first_byte_timeout,
+            streaming_idle_timeout: 0,
             max_attempts: 1,
             rate_limit_retry_enabled: false,
             rate_limit_max_wait_secs: 120,

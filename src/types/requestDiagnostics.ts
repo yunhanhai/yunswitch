@@ -42,6 +42,40 @@ export type RequestErrorClass =
   | "recoveryWaitLimit"
   | "internal";
 
+export type RequestBudgetSource =
+  | "providerOverride"
+  | "application"
+  | "disabled"
+  | "recoveryRemaining";
+
+export interface RequestBudgetLimit {
+  milliseconds: number;
+  source: RequestBudgetSource;
+}
+
+export interface RequestBudget {
+  firstByte?: RequestBudgetLimit;
+  idle?: RequestBudgetLimit;
+  nonStreaming?: RequestBudgetLimit;
+  recovery?: {
+    milliseconds: number;
+    source: "providerOverride" | "carriedRecovery";
+  };
+  providerAttemptLimit: number;
+  sameProviderRetryLimit: number;
+  rateLimitRetryEnabled: boolean;
+  rateLimitWaitLimitMs: number;
+}
+
+export type RecoveryStopReason =
+  | "statefulRequest"
+  | "responseCommitted"
+  | "nonRetryable"
+  | "accountRoute"
+  | "recoveryBudgetExhausted"
+  | "providerAttemptLimit"
+  | "noMoreCandidates";
+
 export interface RequestStep {
   phase: RequestPhase;
   attempt: number;
@@ -53,6 +87,8 @@ export interface RequestStep {
   plannedWaitMs?: number;
   waitLimitMs?: number;
   recoveryBudgetRemainingMs?: number;
+  budget?: RequestBudget;
+  recoveryStopReason?: RecoveryStopReason;
   error?: { class: RequestErrorClass; httpStatus?: number };
 }
 

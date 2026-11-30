@@ -3197,7 +3197,7 @@
       "omitted_one": "已省略 {{count}} 個較早的步驟。",
       "omitted_other": "已省略 {{count}} 個較早的步驟。",
       "copy": "複製遮蔽後的摘要",
-      "copyScope": "摘要包含本機請求編號、應用程式、供應商代號、模型識別碼、嘗試次數、狀態、耗時和錯誤分類。密鑰、請求及回應內容、上游錯誤原文均不包含在內。",
+      "copyScope": "摘要包含本機請求編號、應用程式、供應商代號、模型識別碼、嘗試次數、狀態、耗時、實際預算及來源、停止恢復原因和錯誤分類。密鑰、請求及回應內容、上游錯誤原文均不包含在內。",
       "copied": "已複製摘要。",
       "copyFailed": "無法複製摘要。",
       "waitingHint": "這些請求正在等待從 429 恢復。開啟「請求診斷」可查看個別請求的等待原因與耗時。",
@@ -3248,7 +3248,37 @@
         "internal": "本機代理錯誤",
         "recoveryBudget": "輸出前總預算已耗盡"
       },
-      "recoveryBudgetRemaining": "輸出前預算剩餘 {{time}}"
+      "recoveryBudgetRemaining": "輸出前預算剩餘 {{time}}",
+      "recoveryStopped": "停止恢復：",
+      "stopReasons": {
+        "statefulRequest": "有狀態的請求只傳送一次，避免重複執行。",
+        "responseCommitted": "回應已開始交付，避免重複請求。",
+        "nonRetryable": "目前錯誤不適合自動重試或切換供應商。",
+        "accountRoute": "依目前帳戶路線規則停止後續恢復，不切換供應商。",
+        "recoveryBudgetExhausted": "輸出前總預算已用盡。",
+        "providerAttemptLimit": "已達到本次請求允許嘗試的供應商數量上限。",
+        "noMoreCandidates": "目前路線沒有可繼續嘗試的供應商。"
+      },
+      "budget": {
+        "title": "此步驟生效預算",
+        "firstByte": "首段回應等待上限",
+        "idle": "串流輸出閒置上限",
+        "nonStreaming": "非串流回應階段上限",
+        "recovery": "輸出前總預算（從請求開始計時）",
+        "disabled": "未啟用此階段限制",
+        "attempts": "最多嘗試 {{providers}} 家供應商；同家暫時性故障最多額外重試 {{retries}} 次",
+        "rateLimitEnabled": "429 等待重試已啟用，單次計劃等待上限 {{time}}",
+        "rateLimitDisabled": "429 等待重試未啟用",
+        "scope": "顯示本機代理實際採用的階段限制及來源。輸出前總預算包含傳送、等待和重試，切換供應商不會重新計時。傳輸層與用戶端仍可能有自己的逾時；這些上限不保證會進行重試。",
+        "notRecorded": "此記錄尚未取得生效預算，無法據此判斷限制是否啟用。",
+        "sources": {
+          "providerOverride": "供應商覆寫",
+          "application": "應用程式設定",
+          "disabled": "應用程式階段限制未啟用",
+          "recoveryRemaining": "受輸出前剩餘預算約束",
+          "carriedRecovery": "沿用先前嘗試的總期限"
+        }
+      }
     },
     "resilience": {
       "todayFailovers": "今日轉移",
