@@ -27,6 +27,7 @@ import {
   LayoutDashboard,
   Loader2,
   RefreshCw,
+  Layers,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Provider, VisibleApps } from "@/types";
@@ -262,6 +263,11 @@ function App() {
 
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   const [sharedChannelEditId, setSharedChannelEditId] = useState<string>();
+  const [channelFormOpen, setChannelFormOpen] = useState(false);
+  const [channelClientTarget, setChannelClientTarget] = useState<{
+    app: AppId;
+    id: string;
+  }>();
   const [usageProvider, setUsageProvider] = useState<Provider | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     provider: Provider;
@@ -318,6 +324,26 @@ function App() {
   const currentProviderId = isPlaceholderData
     ? ""
     : (data?.currentProviderId ?? "");
+  useEffect(() => {
+    if (
+      !channelClientTarget ||
+      activeApp !== channelClientTarget.app ||
+      isLoading ||
+      isPlaceholderData
+    )
+      return;
+    const target = providers[channelClientTarget.id];
+    if (target) setEditingProvider(target);
+    else toast.error(t("universalProvider.linkMissing"));
+    setChannelClientTarget(undefined);
+  }, [
+    channelClientTarget,
+    activeApp,
+    isLoading,
+    isPlaceholderData,
+    providers,
+    t,
+  ]);
   const isOpenClawView =
     activeApp === "openclaw" &&
     (currentView === "providers" ||
@@ -683,7 +709,10 @@ function App() {
 
   const currentViewRef = useRef(currentView);
   const managementBusy =
-    mcpManagementBusy || skillsNavigationBusy || promptNavigationBusy;
+    mcpManagementBusy ||
+    skillsNavigationBusy ||
+    promptNavigationBusy ||
+    channelFormOpen;
   const managementBusyRef = useRef(false);
   managementBusyRef.current = managementBusy;
 
@@ -1237,6 +1266,17 @@ function App() {
           return (
             <div className="px-6 pt-4">
               <UniversalProviderPanel
+                onFormOpenChange={setChannelFormOpen}
+                onClient={(app, id) => {
+                  setChannelClientTarget({ app, id });
+                  setActiveApp(app);
+                  setCurrentView("providers");
+                }}
+                onRouting={(app) => {
+                  setActiveApp(app);
+                  setSettingsDefaultTab("proxy");
+                  setCurrentView("settings");
+                }}
                 initialApp={
                   activeApp === "claude" ||
                   activeApp === "codex" ||
@@ -1487,10 +1527,7 @@ function App() {
                   {currentView === "skillsDiscovery" && t("skills.title")}
                   {currentView === "mcp" && t("mcp.unifiedPanel.title")}
                   {currentView === "agents" && t("agents.title")}
-                  {currentView === "universal" &&
-                    t("universalProvider.title", {
-                      defaultValue: "统一供应商",
-                    })}
+                  {currentView === "universal" && t("channelWorkbench.title")}
                   {currentView === "sessions" && t("sessionManager.title")}
                   {currentView === "workspace" && t("workspace.title")}
                   {currentView === "openclawEnv" && t("openclaw.env.title")}
@@ -1885,6 +1922,17 @@ function App() {
                       </AnimatePresence>
                     </div>
 
+                    {(activeApp === "claude" || activeApp === "codex") && (
+                      <Button
+                        data-testid="channel-workbench-open"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setCurrentView("universal")}
+                      >
+                        <Layers className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                        {t("channelWorkbench.title")}
+                      </Button>
+                    )}
                     <Button
                       onClick={() => setIsAddOpen(true)}
                       size="icon"

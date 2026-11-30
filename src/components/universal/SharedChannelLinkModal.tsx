@@ -197,8 +197,21 @@ export function SharedChannelLinkModal({
     setSaving(true);
     setError(null);
     try {
-      const result = await universalProvidersApi.resync(committed.channelId);
+      const failedApps: SharedChannelLinkResult["failedApps"] = [];
+      for (const app of committed.failedApps) {
+        try {
+          const retry = await universalProvidersApi.retryClient(
+            committed.channelId,
+            app,
+          );
+          failedApps.push(...retry.failedApps);
+        } catch {
+          failedApps.push(app);
+        }
+      }
+      const result = { saved: true as const, syncedApps: [], failedApps };
       if (!mounted.current) return;
+      if (failedApps.length) setError("resyncError");
       setCommitted({ ...result, channelId: committed.channelId });
       await onLinked().catch(() => undefined);
       if (mounted.current && result.failedApps.length === 0) onClose();

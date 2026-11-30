@@ -675,6 +675,15 @@ pub(crate) fn build_effective_settings_with_common_config(
     app_type: &AppType,
     provider: &Provider,
 ) -> Result<Value, AppError> {
+    build_effective_settings_for_channel(db, app_type, provider, None)
+}
+
+pub(super) fn build_effective_settings_for_channel(
+    db: &Database,
+    app_type: &AppType,
+    provider: &Provider,
+    channel: Option<&crate::provider::UniversalProvider>,
+) -> Result<Value, AppError> {
     let snippet = db.get_config_snippet(app_type.as_str())?;
     let mut effective_settings = provider.settings_config.clone();
 
@@ -682,23 +691,33 @@ pub(crate) fn build_effective_settings_with_common_config(
         if let Some(snippet_text) = snippet.as_deref() {
             match apply_common_config_to_settings(app_type, &effective_settings, snippet_text) {
                 Ok(settings) => effective_settings = settings,
-                Err(err) => {
-                    log::warn!(
-                        "Failed to apply common config for {} provider '{}': {err}",
-                        app_type.as_str(),
-                        provider.id
-                    );
+                Err(_) => {
+                    if channel.is_none() {
+                        log::warn!(
+                            "Unable to apply common config for {}; retaining provider settings",
+                            app_type.as_str()
+                        );
+                    }
                 }
             }
         }
     }
 
-    super::shared_channel::reapply_shared_settings(
-        db,
-        app_type,
-        provider,
-        &mut effective_settings,
-    )?;
+    if let Some(channel) = channel {
+        super::shared_channel::reapply_channel_settings(
+            channel,
+            app_type,
+            provider,
+            &mut effective_settings,
+        )?;
+    } else {
+        super::shared_channel::reapply_shared_settings(
+            db,
+            app_type,
+            provider,
+            &mut effective_settings,
+        )?;
+    }
 
     if matches!(app_type, AppType::Claude) {
         apply_codex_oauth_claude_context_defaults(&mut effective_settings, provider);

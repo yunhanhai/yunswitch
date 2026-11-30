@@ -446,6 +446,14 @@ fn canonical(value: Value) -> Value {
         other => other,
     }
 }
+
+// Reuse the process-local keyed proof for channel edit previews. No raw
+// configuration snapshot or unkeyed credential digest leaves the backend.
+pub(super) fn channel_snapshot_proof(value: Value) -> Result<String, AppError> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(&*PREVIEW_SECRET).map_err(|_| invalid_link())?;
+    mac.update(&serde_json::to_vec(&canonical(value)).map_err(|_| invalid_link())?);
+    Ok(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+}
 fn proof_mac(
     request: &SharedChannelLinkRequest,
     expires: i64,

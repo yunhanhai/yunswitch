@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { selectClient } from "./windows-client-navigation.mjs";
 
 export async function exerciseLinkedChannels(cdp, { check, until, label }) {
   const apps = ["claude", "codex"];
@@ -276,7 +277,7 @@ export async function exerciseLinkedChannels(cdp, { check, until, label }) {
         })()`),
       "show provider list for existing channel linking",
     );
-    await click('button[title="Claude Code"]');
+    await selectClient(cdp, until, "Claude Code");
     await click('button[title="Add New Provider"],button[title="添加供应商"]');
     await click('[data-testid="shared-channel-tab"]', true);
     await click('[data-testid="shared-channel-link-open"]');

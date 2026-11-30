@@ -382,7 +382,16 @@ pub(super) fn reapply_shared_settings(
     else {
         return Ok(());
     };
-    let Some(generated) = child(&channel, app) else {
+    reapply_channel_settings(&channel, app, provider, settings)
+}
+
+pub(super) fn reapply_channel_settings(
+    channel: &UniversalProvider,
+    app: &AppType,
+    provider: &Provider,
+    settings: &mut Value,
+) -> Result<(), AppError> {
+    let Some(generated) = child(channel, app) else {
         return Err(invalid_channel());
     };
     if generated.id != provider.id {
@@ -454,7 +463,7 @@ impl ProviderService {
         Ok(())
     }
 
-    fn hydrate_legacy_connections(
+    pub(super) fn hydrate_legacy_connections(
         state: &AppState,
         provider: &mut UniversalProvider,
     ) -> Result<(), AppError> {
@@ -631,8 +640,17 @@ impl ProviderService {
     /// The caller holds all three app switch locks before reading the master.
     pub(super) fn save_shared_channel_locked(
         state: &AppState,
-        mut provider: UniversalProvider,
+        provider: UniversalProvider,
     ) -> Result<SharedChannelSaveResult, AppError> {
+        Self::save_shared_channel_checked(state, provider, None)
+    }
+
+    pub(super) fn save_shared_channel_checked(
+        state: &AppState,
+        mut provider: UniversalProvider,
+        snapshot: Option<&Value>,
+    ) -> Result<SharedChannelSaveResult, AppError> {
+        let original_draft = provider.clone();
         Self::hydrate_legacy_connections(state, &mut provider)?;
         validate(&provider)?;
         let previous = Self::get_universal(state, &provider.id)?;
@@ -671,9 +689,18 @@ impl ProviderService {
                 provider.child_ids.remove(app.as_str());
             }
         }
-        state
-            .db
-            .save_shared_channel_children(&provider, &children, &removed_apps)?;
+        if let Some(snapshot) = snapshot {
+            state.db.save_shared_channel_children_checked(
+                &provider,
+                &children,
+                &removed_apps,
+                Some((&original_draft, snapshot)),
+            )?;
+        } else {
+            state
+                .db
+                .save_shared_channel_children(&provider, &children, &removed_apps)?;
+        }
         Self::project_shared_children(state, children)
     }
 

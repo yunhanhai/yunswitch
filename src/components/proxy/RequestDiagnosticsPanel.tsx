@@ -354,9 +354,15 @@ function RequestRow({
   );
 }
 
-export function RequestDiagnosticsPanel({ running }: { running: boolean }) {
+export function RequestDiagnosticsPanel({
+  running,
+  initialApp = "all",
+}: {
+  running: boolean;
+  initialApp?: string;
+}) {
   const { t } = useTranslation();
-  const [app, setApp] = useState("all");
+  const [app, setApp] = useState(initialApp);
   const [selectedId, setSelectedId] = useState<string>();
   const snapshot = useQuery({
     queryKey: ["requestDiagnostics"],

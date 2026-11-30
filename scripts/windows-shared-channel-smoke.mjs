@@ -1,6 +1,7 @@
 // Invoked only after the parent smoke verifies a disposable Windows runner.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { selectClient } from "./windows-client-navigation.mjs";
 
 export async function exerciseSharedChannels(cdp, { check, until, label }) {
   const apps = ["claude", "codex"];
@@ -167,7 +168,7 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
         })()`),
       "show provider list for shared channel smoke",
     );
-    await click(`button[title="${app === "codex" ? "Codex" : "Claude Code"}"]`);
+    await selectClient(cdp, until, app === "codex" ? "Codex" : "Claude Code");
   }
   async function typeInput(selector, value) {
     assert.equal(
@@ -361,6 +362,30 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
     await setInput("shared-channel-base-url", base);
     await cdp.screenshot(
       `${label.replaceAll(" ", "-")}-shared-channel-create.png`,
+    );
+    await click('[data-testid="shared-channel-submit"]');
+    await until(
+      () =>
+        cdp.evaluate(
+          "!!document.querySelector('[data-testid=channel-change-preview]')",
+        ),
+      "preview shared channel changes",
+    );
+    assert.ok(
+      !Object.values(await cdp.invoke("get_universal_providers")).some(
+        (item) => item.name === name,
+      ),
+      "preview does not save",
+    );
+    assert.ok(
+      !(
+        await cdp.evaluate(
+          "document.querySelector('[data-testid=channel-change-preview]').innerText",
+        )
+      ).includes(key),
+    );
+    await cdp.screenshot(
+      `${label.replaceAll(" ", "-")}-channel-change-preview.png`,
     );
     await click('[data-testid="shared-channel-submit"]');
     channel = await until(async () => {
