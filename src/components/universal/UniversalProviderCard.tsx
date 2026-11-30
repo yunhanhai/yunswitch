@@ -31,10 +31,10 @@ export function UniversalProviderCard({
   ].filter((app): app is string => app !== null);
 
   return (
-    <div className="group relative rounded-xl border border-border/50 bg-card p-4 transition-all hover:border-border hover:shadow-md">
+    <div className="space-y-3 pb-4">
       {/* 头部：图标和名称 */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+      <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
+        <div className="flex min-w-0 w-full flex-1 items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent">
             <ProviderIcon icon={provider.icon} name={provider.name} size={24} />
           </div>
@@ -49,17 +49,16 @@ export function UniversalProviderCard({
         </div>
 
         {/* 操作按钮 */}
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
           <Button
             variant="ghost"
-            size="icon"
-            className="h-8 w-8"
+            size="sm"
             onClick={() => onSync(provider.id)}
             disabled={busy}
-            aria-label={t("universalProvider.sync")}
-            title={t("universalProvider.sync", { defaultValue: "同步到应用" })}
+            aria-label={t("channelWorkbench.status")}
           >
-            <RefreshCw className="h-4 w-4" />
+            <RefreshCw className="mr-1.5 h-4 w-4" />
+            {t("channelWorkbench.status")}
           </Button>
           <Button
             variant="ghost"

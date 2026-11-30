@@ -11,7 +11,11 @@ import zh from "@/i18n/locales/zh.json";
 import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
 import { UniversalProviderPanel } from "@/components/universal/UniversalProviderPanel";
 import { universalProvidersApi } from "@/lib/api";
-import type { SharedChannelSaveResult, UniversalProvider } from "@/types";
+import type {
+  ChannelChangePreview,
+  SharedChannelSaveResult,
+  UniversalProvider,
+} from "@/types";
 
 vi.mock("@/components/common/FullScreenPanel", () => ({
   FullScreenPanel: ({
@@ -42,6 +46,10 @@ vi.mock("@/lib/api", () => ({
     save: vi.fn(),
     resync: vi.fn(),
     preview: vi.fn(),
+    previewChange: vi.fn(),
+    applyChange: vi.fn(),
+    retryClient: vi.fn(),
+    status: vi.fn(),
     getAll: vi.fn(),
     get: vi.fn(),
     delete: vi.fn(),
@@ -66,13 +74,80 @@ const channel = (): UniversalProvider => ({
   },
 });
 
+const preview = (): ChannelChangePreview => ({
+  token: "opaque-proof",
+  expiresAt: Date.now() + 300_000,
+  apps: [
+    {
+      app: "codex",
+      action: "update",
+      current: false,
+      before: { model: "old-model" },
+      after: {
+        baseUrl: "http://127.0.0.1:18888/custom/v2",
+        model: "new-model",
+      },
+      credentialChanged: true,
+      connectionChanged: true,
+    },
+  ],
+});
+async function previewAndConfirm() {
+  fireEvent.click(
+    screen.getByRole("button", { name: zh.channelWorkbench.preview }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: zh.channelWorkbench.confirm }),
+  );
+}
+
 beforeEach(() => {
   i18n.addResourceBundle("zh", "translation", zh, true, true);
   vi.mocked(universalProvidersApi.getAll).mockResolvedValue({});
   vi.mocked(universalProvidersApi.save).mockResolvedValue(complete);
+  vi.mocked(universalProvidersApi.applyChange).mockResolvedValue(complete);
+  vi.mocked(universalProvidersApi.previewChange).mockImplementation(async () =>
+    preview(),
+  );
+  vi.mocked(universalProvidersApi.status).mockResolvedValue({
+    observedAt: Date.now(),
+    proxyRunning: false,
+    apps: [
+      {
+        app: "codex",
+        providerId: "child",
+        saved: true,
+        current: true,
+        sync: "unknown",
+        takeover: null,
+        evidence: "unknown",
+      },
+    ],
+  });
 });
 
 describe("shared channel form", () => {
+  it("cancels the reviewed change without applying or synchronizing", async () => {
+    const save = vi.fn();
+    const close = vi.fn();
+    render(
+      <UniversalProviderFormModal
+        isOpen
+        onClose={close}
+        onSave={save}
+        editingProvider={channel()}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: zh.channelWorkbench.preview }),
+    );
+    await screen.findByRole("button", { name: zh.channelWorkbench.confirm });
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(close).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
+  });
   it("preserves original child IDs and authentication transport while rotating a linked key", async () => {
     const linked = channel();
     linked.childIds = { claude: "old-claude", codex: "old-codex" };
@@ -91,16 +166,16 @@ describe("shared channel form", () => {
     fireEvent.change(screen.getByLabelText("共享 API Key"), {
       target: { value: "synthetic-rotated-key" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存并同步" }));
+    expect(
+      screen.getAllByText(zh.universalProvider.link.disableHint),
+    ).toHaveLength(2);
+    await previewAndConfirm();
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
     expect(onSave.mock.calls[0][0]).toMatchObject({
       childIds: linked.childIds,
       connections: linked.connections,
       apiKey: "synthetic-rotated-key",
     });
-    expect(
-      screen.getAllByText(zh.universalProvider.link.disableHint),
-    ).toHaveLength(2);
   });
 
   it("shows a legacy upstream protocol and allows changing it to the native protocol", async () => {
@@ -119,7 +194,7 @@ describe("shared channel form", () => {
     const protocol = document.getElementById("shared-codex-apiFormat")!;
     expect(protocol).toHaveValue("openai_chat");
     fireEvent.change(protocol, { target: { value: "openai_responses" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存并同步" }));
+    await previewAndConfirm();
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0].connections.codex.apiFormat).toBe(
       "openai_responses",
@@ -161,7 +236,7 @@ describe("shared channel form", () => {
     expect(
       screen.getByText(zh.universalProvider.routingRequired),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "保存并同步" }));
+    await previewAndConfirm();
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][0]).toMatchObject({
       apps: { claude: true, codex: true, gemini: false },
@@ -196,7 +271,7 @@ describe("shared channel form", () => {
     fireEvent.change(screen.getByLabelText("名称"), {
       target: { value: "Retained draft" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存并同步" }));
+    await previewAndConfirm();
     expect(screen.getByRole("button", { name: "正在保存…" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(close).not.toHaveBeenCalled();
@@ -204,7 +279,7 @@ describe("shared channel form", () => {
       reject(new Error("raw-secret-error-must-not-render")),
     );
     expect(screen.getByRole("alert")).toHaveTextContent(
-      zh.universalProvider.saveErrorHint,
+      zh.channelWorkbench.previewAgain,
     );
     expect(screen.getByLabelText("名称")).toHaveValue("Retained draft");
     expect(screen.getByLabelText("共享 API Key")).toHaveValue(
@@ -223,7 +298,7 @@ describe("shared channel form", () => {
       syncedApps: ["claude"],
       failedApps: ["codex"],
     });
-    vi.mocked(universalProvidersApi.resync).mockResolvedValue(complete);
+    vi.mocked(universalProvidersApi.retryClient).mockResolvedValue(complete);
     const close = vi.fn();
     render(<UniversalProviderFormModal isOpen onClose={close} onSave={save} />);
     fireEvent.change(screen.getByLabelText("共享 API 地址"), {
@@ -232,7 +307,7 @@ describe("shared channel form", () => {
     fireEvent.change(screen.getByLabelText("共享 API Key"), {
       target: { value: "synthetic-key" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存并同步" }));
+    await previewAndConfirm();
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent("Codex"),
     );
@@ -243,8 +318,9 @@ describe("shared channel form", () => {
     );
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(save).toHaveBeenCalledOnce();
-    expect(universalProvidersApi.resync).toHaveBeenCalledWith(
+    expect(universalProvidersApi.retryClient).toHaveBeenCalledWith(
       save.mock.calls[0][0].id,
+      "codex",
     );
   });
 
@@ -274,14 +350,12 @@ describe("shared channel form", () => {
       ...channel(),
       childIds: { claude: "existing-claude", codex: "existing-codex" },
     };
-    const save = vi
-      .fn()
-      .mockResolvedValue({
-        saved: true,
-        syncedApps: [],
-        failedApps: ["codex"],
-      });
-    vi.mocked(universalProvidersApi.resync).mockResolvedValue(complete);
+    const save = vi.fn().mockResolvedValue({
+      saved: true,
+      syncedApps: [],
+      failedApps: ["codex"],
+    });
+    vi.mocked(universalProvidersApi.retryClient).mockResolvedValue(complete);
     const close = vi.fn();
     render(
       <UniversalProviderFormModal
@@ -292,27 +366,20 @@ describe("shared channel form", () => {
       />,
     );
     fireEvent.click(screen.getByRole("switch", { name: "Claude Code" }));
-    fireEvent.click(screen.getByRole("button", { name: "保存并同步" }));
+    await previewAndConfirm();
     await screen.findByRole("status");
     fireEvent.click(
       screen.getByRole("button", { name: zh.universalProvider.link.resync }),
     );
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(save).toHaveBeenCalledOnce();
-    expect(universalProvidersApi.resync).toHaveBeenCalledWith(linked.id);
+    expect(universalProvidersApi.retryClient).toHaveBeenCalledWith(
+      linked.id,
+      "codex",
+    );
   });
 
   it("previews only a backend-generated masked configuration and invalidates stale preview", async () => {
-    vi.mocked(universalProvidersApi.preview).mockResolvedValue({
-      codex: {
-        id: "child",
-        name: "Codex",
-        settingsConfig: {
-          auth: { OPENAI_API_KEY: "[REDACTED]" },
-          config: 'base_url = "http://127.0.0.1:18888/custom/v2"',
-        },
-      },
-    });
     render(
       <UniversalProviderFormModal
         isOpen
@@ -321,22 +388,27 @@ describe("shared channel form", () => {
         editingProvider={channel()}
       />,
     );
-    expect(universalProvidersApi.preview).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "脱敏配置预览" }));
+    expect(universalProvidersApi.previewChange).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: zh.channelWorkbench.preview }),
+    );
     await waitFor(() =>
-      expect(screen.getByText(/\[REDACTED\]/)).toBeInTheDocument(),
+      expect(screen.getByText(/new-model/)).toBeInTheDocument(),
     );
     expect(document.body).not.toHaveTextContent("synthetic-key-do-not-use");
-    expect(screen.getByText(/\[REDACTED\]/)).toHaveTextContent("custom/v2");
+    expect(screen.getByText(/new-model/)).toHaveTextContent("custom/v2");
+    fireEvent.click(
+      screen.getByRole("button", { name: zh.channelWorkbench.editDraft }),
+    );
     fireEvent.change(screen.getByLabelText("共享 API 地址"), {
       target: { value: "http://127.0.0.1:18889" },
     });
-    expect(screen.queryByText(/\[REDACTED\]/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/new-model/)).not.toBeInTheDocument();
   });
 
   it("discards a preview that returns after the draft changes", async () => {
-    let resolve!: (value: {}) => void;
-    vi.mocked(universalProvidersApi.preview).mockImplementation(
+    let resolve!: (value: ChannelChangePreview) => void;
+    vi.mocked(universalProvidersApi.previewChange).mockImplementation(
       () =>
         new Promise((done) => {
           resolve = done;
@@ -350,12 +422,17 @@ describe("shared channel form", () => {
         editingProvider={channel()}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "脱敏配置预览" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: zh.channelWorkbench.preview }),
+    );
     fireEvent.change(screen.getByLabelText("名称"), {
       target: { value: "New draft" },
     });
     await act(async () =>
-      resolve({ codex: { settingsConfig: { stale: "old-preview" } } }),
+      resolve({
+        ...preview(),
+        apps: [{ ...preview().apps[0], after: { stale: "old-preview" } }],
+      }),
     );
     expect(document.body).not.toHaveTextContent("old-preview");
   });
@@ -371,7 +448,9 @@ describe("shared channel form", () => {
     );
     fireEvent.click(screen.getByRole("switch", { name: "Claude Code" }));
     fireEvent.click(screen.getByRole("switch", { name: "Codex" }));
-    expect(screen.getByRole("button", { name: "保存并同步" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: zh.channelWorkbench.preview }),
+    ).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent(
       zh.universalProvider.selectApp,
     );
@@ -393,9 +472,11 @@ describe("shared channel panel", () => {
         name: zh.universalProvider.duplicate,
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "保存并同步" }));
-    await waitFor(() => expect(universalProvidersApi.save).toHaveBeenCalled());
-    const saved = vi.mocked(universalProvidersApi.save).mock.calls[0][0];
+    await previewAndConfirm();
+    await waitFor(() =>
+      expect(universalProvidersApi.applyChange).toHaveBeenCalled(),
+    );
+    const saved = vi.mocked(universalProvidersApi.applyChange).mock.calls[0][0];
     expect(saved.childIds).toBeUndefined();
     expect(saved.id).not.toBe(original.id);
     expect(original.childIds).toEqual({
@@ -409,13 +490,25 @@ describe("shared channel panel", () => {
     vi.mocked(universalProvidersApi.getAll).mockResolvedValue({
       [original.id]: original,
     });
-    vi.mocked(universalProvidersApi.resync).mockResolvedValue(complete);
+    vi.mocked(universalProvidersApi.retryClient).mockResolvedValue(complete);
     render(<UniversalProviderPanel />);
     fireEvent.click(
-      await screen.findByRole("button", { name: zh.universalProvider.sync }),
+      await screen.findByRole("button", { name: zh.channelWorkbench.status }),
     );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: zh.channelWorkbench.retryClient,
+      }),
+    );
+    const buttons = await screen.findAllByRole("button", {
+      name: zh.channelWorkbench.retryClient,
+    });
+    fireEvent.click(buttons[buttons.length - 1]);
     await waitFor(() =>
-      expect(universalProvidersApi.resync).toHaveBeenCalledWith(original.id),
+      expect(universalProvidersApi.retryClient).toHaveBeenCalledWith(
+        original.id,
+        "codex",
+      ),
     );
     expect(universalProvidersApi.save).not.toHaveBeenCalled();
   });

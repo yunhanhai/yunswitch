@@ -597,6 +597,34 @@ export interface UniversalProviderModels {
 
 export type SharedChannelApp = "claude" | "codex" | "gemini";
 
+export interface ChannelChangePreview {
+  token: string;
+  expiresAt: number;
+  apps: {
+    app: SharedChannelApp;
+    action: "create" | "update" | "remove" | "unlink";
+    current: boolean;
+    before: Record<string, unknown> | null;
+    after: Record<string, unknown> | null;
+    credentialChanged: boolean;
+    connectionChanged: boolean;
+  }[];
+}
+
+export interface ChannelStatus {
+  observedAt: number;
+  proxyRunning: boolean;
+  apps: {
+    app: SharedChannelApp;
+    providerId: string;
+    saved: boolean;
+    current: boolean;
+    sync: "notCurrent" | "matched" | "restoreReady" | "drifted" | "unknown";
+    takeover: boolean | null;
+    evidence: "unknown";
+  }[];
+}
+
 export interface UniversalProviderConnections {
   claude?: {
     baseUrl?: string;

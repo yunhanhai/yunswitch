@@ -14,12 +14,18 @@ import type {
   UniversalProvidersMap,
 } from "@/types";
 import { deepClone } from "@/utils/deepClone";
+import { ChannelWorkbenchStatus } from "./ChannelWorkbenchStatus";
+import { ChannelWorkbenchHelp } from "./ChannelWorkbenchHelp";
+import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { RequestDiagnosticsPanel } from "@/components/proxy/RequestDiagnosticsPanel";
 
 interface UniversalProviderPanelProps {
   initialEditId?: string;
   onEditConsumed?: () => void;
   initialApp?: SharedChannelApp;
   onFormOpenChange?: (open: boolean) => void;
+  onClient?: (app: SharedChannelApp, id: string) => void;
+  onRouting?: (app: SharedChannelApp) => void;
 }
 
 export function UniversalProviderPanel({
@@ -27,6 +33,8 @@ export function UniversalProviderPanel({
   onEditConsumed,
   initialApp,
   onFormOpenChange,
+  onClient,
+  onRouting,
 }: UniversalProviderPanelProps) {
   const { t } = useTranslation();
   const [providers, setProviders] = useState<UniversalProvidersMap>({});
@@ -36,6 +44,12 @@ export function UniversalProviderPanel({
   const [editingProvider, setEditingProvider] =
     useState<UniversalProvider | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [diagnostic, setDiagnostic] = useState<{
+    app: SharedChannelApp;
+    running: boolean;
+  }>();
   const [deleteConfirm, setDeleteConfirm] = useState<{
     open: boolean;
     id: string;
@@ -46,7 +60,9 @@ export function UniversalProviderPanel({
     try {
       const data = await universalProvidersApi.getAll();
       setProviders(data);
+      setLoadFailed(false);
     } catch {
+      setLoadFailed(true);
       toast.error(t("universalProvider.loadError"));
     } finally {
       setLoading(false);
@@ -58,9 +74,9 @@ export function UniversalProviderPanel({
   }, [loadProviders]);
 
   useEffect(() => {
-    onFormOpenChange?.(isFormOpen || isLinkOpen);
+    onFormOpenChange?.(isFormOpen || isLinkOpen || !!diagnostic);
     return () => onFormOpenChange?.(false);
-  }, [isFormOpen, isLinkOpen, onFormOpenChange]);
+  }, [isFormOpen, isLinkOpen, diagnostic, onFormOpenChange]);
 
   useEffect(() => {
     if (!initialEditId || loading) return;
@@ -75,10 +91,11 @@ export function UniversalProviderPanel({
   }, [initialEditId, loading, providers, onEditConsumed, t]);
 
   const handleSave = useCallback(
-    async (provider: UniversalProvider) => {
-      const result = await universalProvidersApi.save(provider);
+    async (provider: UniversalProvider, token: string) => {
+      const result = await universalProvidersApi.applyChange(provider, token);
       if (result.failedApps.length === 0)
-        toast.success(t("universalProvider.savedAndSynced"));
+        toast.success(t("channelWorkbench.savedNotice"));
+      setSelectedId(provider.id);
       await loadProviders();
       return result;
     },
@@ -99,31 +116,6 @@ export function UniversalProviderPanel({
       setDeleteConfirm({ open: false, id: "", name: "" });
     }
   }, [deleteConfirm.id, busyId, loadProviders, t]);
-
-  const handleSync = useCallback(
-    async (id: string) => {
-      if (busyId || !providers[id]) return;
-      setBusyId(id);
-      try {
-        const result = await universalProvidersApi.resync(id);
-        if (result.failedApps.length > 0) {
-          toast.warning(
-            t("universalProvider.partialSync", {
-              apps: result.failedApps.map((app) => t(`apps.${app}`)).join(", "),
-            }),
-          );
-        } else {
-          toast.success(t("universalProvider.savedAndSynced"));
-        }
-        await loadProviders();
-      } catch {
-        toast.error(t("universalProvider.saveErrorHint"));
-      } finally {
-        setBusyId(null);
-      }
-    },
-    [busyId, providers, loadProviders, t],
-  );
 
   const handleDuplicate = useCallback(
     (provider: UniversalProvider) => {
@@ -146,9 +138,8 @@ export function UniversalProviderPanel({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <Layers className="h-5 w-5 text-primary" />
-        <h2 className="text-lg font-semibold">
-          {t("universalProvider.title")}
-        </h2>
+        <h2 className="text-lg font-semibold">{t("channelWorkbench.title")}</h2>
+        <ChannelWorkbenchHelp />
         <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
           {providerList.length}
         </span>
@@ -175,7 +166,7 @@ export function UniversalProviderPanel({
         </Button>
       </div>
       <p className="text-sm text-muted-foreground">
-        {t("universalProvider.description")}
+        {t("channelWorkbench.intro")}
       </p>
       {loading ? (
         <div
@@ -184,6 +175,13 @@ export function UniversalProviderPanel({
           aria-label={t("common.loading")}
         >
           <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+        </div>
+      ) : loadFailed ? (
+        <div role="alert" className="space-y-2 text-sm">
+          <p>{t("universalProvider.loadError")}</p>
+          <Button variant="outline" onClick={() => void loadProviders()}>
+            {t("common.retry")}
+          </Button>
         </div>
       ) : providerList.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed py-12 text-center">
@@ -196,24 +194,52 @@ export function UniversalProviderPanel({
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="space-y-4">
           {providerList.map((provider) => (
-            <UniversalProviderCard
-              key={provider.id}
-              provider={provider}
-              busy={busyId !== null}
-              onEdit={(selected) => {
-                setEditingProvider(selected);
-                setIsFormOpen(true);
-              }}
-              onDelete={(id) =>
-                setDeleteConfirm({ open: true, id, name: providers[id].name })
-              }
-              onSync={handleSync}
-              onDuplicate={handleDuplicate}
-            />
+            <div key={provider.id} className="rounded-xl border bg-card p-4">
+              <UniversalProviderCard
+                provider={provider}
+                busy={busyId !== null}
+                onEdit={(selected) => {
+                  setEditingProvider(selected);
+                  setIsFormOpen(true);
+                }}
+                onDelete={(id) =>
+                  setDeleteConfirm({ open: true, id, name: providers[id].name })
+                }
+                onSync={(id) =>
+                  setSelectedId(selectedId === id ? undefined : id)
+                }
+                onDuplicate={handleDuplicate}
+              />
+              {selectedId === provider.id && (
+                <ChannelWorkbenchStatus
+                  provider={provider}
+                  onClient={onClient}
+                  onRouting={onRouting}
+                  onDiagnostics={(app, running) =>
+                    setDiagnostic({ app, running })
+                  }
+                />
+              )}
+            </div>
           ))}
         </div>
+      )}
+      {diagnostic && (
+        <FullScreenPanel
+          isOpen
+          title={t("channelWorkbench.diagnostics")}
+          onClose={() => setDiagnostic(undefined)}
+        >
+          <p className="text-sm text-muted-foreground">
+            {t("channelWorkbench.diagnosticScope")}
+          </p>
+          <RequestDiagnosticsPanel
+            running={diagnostic.running}
+            initialApp={diagnostic.app}
+          />
+        </FullScreenPanel>
       )}
       <UniversalProviderFormModal
         isOpen={isFormOpen}

@@ -363,6 +363,30 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
       `${label.replaceAll(" ", "-")}-shared-channel-create.png`,
     );
     await click('[data-testid="shared-channel-submit"]');
+    await until(
+      () =>
+        cdp.evaluate(
+          "!!document.querySelector('[data-testid=channel-change-preview]')",
+        ),
+      "preview shared channel changes",
+    );
+    assert.ok(
+      !Object.values(await cdp.invoke("get_universal_providers")).some(
+        (item) => item.name === name,
+      ),
+      "preview does not save",
+    );
+    assert.ok(
+      !(
+        await cdp.evaluate(
+          "document.querySelector('[data-testid=channel-change-preview]').innerText",
+        )
+      ).includes(key),
+    );
+    await cdp.screenshot(
+      `${label.replaceAll(" ", "-")}-channel-change-preview.png`,
+    );
+    await click('[data-testid="shared-channel-submit"]');
     channel = await until(async () => {
       const channels = await cdp.invoke("get_universal_providers");
       return Object.values(channels).find((item) => item.name === name);
