@@ -3120,7 +3120,7 @@
       "omitted_one": "已省略 {{count}} 个较早步骤。",
       "omitted_other": "已省略 {{count}} 个较早步骤。",
       "copy": "复制脱敏摘要",
-      "copyScope": "摘要包含本地请求编号、应用、供应商代号、模型标识、尝试次数、状态、耗时和错误分类。密钥、请求和响应正文、上游错误原文均不包含在内。",
+      "copyScope": "摘要包含本地请求编号、应用、供应商代号、模型标识、尝试次数、状态、耗时、实际预算及来源、停止恢复原因和错误分类。密钥、请求和响应正文、上游错误原文均不包含在内。",
       "copied": "摘要已复制。",
       "copyFailed": "未能复制摘要。",
       "waitingHint": "这些请求正在等待从 429 恢复。打开「请求诊断」可查看各请求的等待原因和耗时。",
@@ -3171,7 +3171,37 @@
         "internal": "本地代理错误",
         "recoveryBudget": "输出前总预算已耗尽"
       },
-      "recoveryBudgetRemaining": "输出前预算剩余 {{time}}"
+      "recoveryBudgetRemaining": "输出前预算剩余 {{time}}",
+      "recoveryStopped": "停止恢复：",
+      "stopReasons": {
+        "statefulRequest": "状态型请求只发送一次，避免重复执行。",
+        "responseCommitted": "响应已开始交付，避免重复请求。",
+        "nonRetryable": "当前错误不适合自动重试或切换供应商。",
+        "accountRoute": "按当前账户路线规则停止后续恢复，不切换供应商。",
+        "recoveryBudgetExhausted": "输出前总预算已耗尽。",
+        "providerAttemptLimit": "已达到本次请求允许尝试的供应商数量上限。",
+        "noMoreCandidates": "当前路线没有可继续尝试的供应商。"
+      },
+      "budget": {
+        "title": "此步骤生效预算",
+        "firstByte": "首段响应等待上限",
+        "idle": "流输出空闲上限",
+        "nonStreaming": "非流式响应阶段上限",
+        "recovery": "输出前总预算（从请求开始计时）",
+        "disabled": "未启用此阶段限制",
+        "attempts": "最多尝试 {{providers}} 家供应商；同家瞬时故障最多额外重试 {{retries}} 次",
+        "rateLimitEnabled": "429 等待重试已启用，单次计划等待上限 {{time}}",
+        "rateLimitDisabled": "429 等待重试未启用",
+        "scope": "显示本地代理实际采用的阶段限制及来源。输出前总预算包含发送、等待和重试，切换供应商不会重新计时。传输层与客户端仍可能有自己的超时；这些上限不保证会进行重试。",
+        "notRecorded": "此记录尚未取得生效预算，不能据此判断限制是否启用。",
+        "sources": {
+          "providerOverride": "供应商覆盖",
+          "application": "应用设置",
+          "disabled": "应用阶段限制未启用",
+          "recoveryRemaining": "受输出前剩余预算约束",
+          "carriedRecovery": "沿用此前尝试的总期限"
+        }
+      }
     },
     "resilience": {
       "todayFailovers": "今日转移",
