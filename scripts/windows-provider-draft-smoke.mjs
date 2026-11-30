@@ -1,5 +1,6 @@
 // Runs only inside the fresh Windows runner guarded by windows-release-smoke.mjs.
 import assert from "node:assert/strict";
+import { selectClient } from "./windows-client-navigation.mjs";
 
 export async function exerciseProviderDrafts(cdp, { check, until, label }) {
   const click = async (selector) => {
@@ -64,9 +65,7 @@ export async function exerciseProviderDrafts(cdp, { check, until, label }) {
     })()`),
       "show provider list",
     );
-    await click(
-      `button[title="${app === "claude" ? "Claude Code" : "Codex"}"]`,
-    );
+    await selectClient(cdp, until, app === "claude" ? "Claude Code" : "Codex");
   };
   const openAdd = async () => {
     await click('button[title="Add New Provider"],button[title="添加供应商"]');

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile, mkdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { selectClient } from "./windows-client-navigation.mjs";
 
 export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
   const apps = ["claude", "codex"];
@@ -144,11 +145,11 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
     await until(
       () =>
         cdp.evaluate(
-          `(() => { const back = [...document.querySelectorAll('button:has(svg.lucide-arrow-left)')].at(-1); if (back) { back.click(); return false; } return !!document.querySelector('button[title="Claude Code"]'); })()`,
+          `(() => { const back = [...document.querySelectorAll('button:has(svg.lucide-arrow-left)')].at(-1); if (back) { back.click(); return false; } return !!document.querySelector('[data-testid=channel-workbench-open]'); })()`,
         ),
       "return to client list",
     );
-    await click('button[title="Claude Code"]');
+    await selectClient(cdp, until, "Claude Code");
     await click('[data-testid="channel-workbench-open"]');
     await until(
       () =>

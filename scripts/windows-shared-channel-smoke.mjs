@@ -1,6 +1,7 @@
 // Invoked only after the parent smoke verifies a disposable Windows runner.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { selectClient } from "./windows-client-navigation.mjs";
 
 export async function exerciseSharedChannels(cdp, { check, until, label }) {
   const apps = ["claude", "codex"];
@@ -167,7 +168,7 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
         })()`),
       "show provider list for shared channel smoke",
     );
-    await click(`button[title="${app === "codex" ? "Codex" : "Claude Code"}"]`);
+    await selectClient(cdp, until, app === "codex" ? "Codex" : "Claude Code");
   }
   async function typeInput(selector, value) {
     assert.equal(
