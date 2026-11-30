@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Card,
@@ -10,7 +9,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { ExternalLink, Download, Trash2, Loader2 } from "lucide-react";
+import { ExternalLink, Download, Settings2, Loader2 } from "lucide-react";
 import { settingsApi } from "@/lib/api";
 import type { DiscoverableSkill } from "@/lib/api/skills";
 
@@ -19,36 +18,23 @@ type SkillCardSkill = DiscoverableSkill & { installed: boolean };
 interface SkillCardProps {
   skill: SkillCardSkill;
   onInstall: (key: string) => Promise<void>;
-  onUninstall: (key: string) => Promise<void>;
+  onOpenInstalled?: () => void;
+  targetAppLabel: string;
+  disabled?: boolean;
+  installing?: boolean;
   installs?: number;
 }
 
 export function SkillCard({
   skill,
   onInstall,
-  onUninstall,
+  onOpenInstalled,
+  targetAppLabel,
+  disabled = false,
+  installing = false,
   installs,
 }: SkillCardProps) {
   const { t } = useTranslation();
-  const [loading, setLoading] = useState(false);
-
-  const handleInstall = async () => {
-    setLoading(true);
-    try {
-      await onInstall(skill.key);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleUninstall = async () => {
-    setLoading(true);
-    try {
-      await onUninstall(skill.key);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleOpenGithub = async () => {
     if (skill.readmeUrl) {
@@ -65,34 +51,33 @@ export function SkillCard({
     skill.directory.trim().toLowerCase() !== skill.name.trim().toLowerCase();
 
   return (
-    <Card className="glass-card flex flex-col h-full transition-all duration-300 hover:shadow-lg group relative overflow-hidden">
-      <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
+    <Card
+      className="flex h-full min-w-0 flex-col rounded-xl border bg-card shadow-none"
+      data-skill-key={skill.key}
+    >
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex-1 min-w-0">
-            <CardTitle className="text-base font-semibold truncate">
+            <CardTitle className="text-base font-semibold break-words [overflow-wrap:anywhere]">
               {skill.name}
             </CardTitle>
-            <div className="flex items-center gap-2 mt-1.5">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               {showDirectory && (
-                <CardDescription className="text-xs truncate">
+                <CardDescription className="w-full break-all text-xs">
                   {skill.directory}
                 </CardDescription>
               )}
               {skill.repoOwner && skill.repoName && (
-                <Badge
-                  variant="outline"
-                  className="shrink-0 text-[10px] px-1.5 py-0 h-4 border-border-default"
-                >
+                <span className="break-all text-xs text-muted-foreground">
                   {skill.repoOwner}/{skill.repoName}
-                </Badge>
+                </span>
               )}
               {typeof installs === "number" && (
                 <Badge
                   variant="secondary"
-                  className="shrink-0 text-[10px] px-1.5 py-0 h-4"
+                  className="gap-1 text-xs font-normal"
                 >
-                  <Download className="h-2.5 w-2.5 mr-0.5" />
+                  <Download className="h-3 w-3" aria-hidden="true" />
                   {installs.toLocaleString()}
                 </Badge>
               )}
@@ -110,21 +95,26 @@ export function SkillCard({
       </CardHeader>
       {skill.description ? (
         <CardContent className="flex-1 pt-0">
-          <p className="text-sm text-muted-foreground/90 line-clamp-4 leading-relaxed">
+          <p className="break-words text-sm text-muted-foreground line-clamp-4 leading-relaxed">
             {skill.description}
           </p>
         </CardContent>
       ) : (
-        <div className="flex-1" />
+        <CardContent className="flex-1 pt-0">
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            {t("skills.discovery.noDescription")}
+          </p>
+        </CardContent>
       )}
-      <CardFooter className="flex gap-2 pt-3 border-t border-border/50 relative z-10">
+      <CardFooter className="flex flex-wrap gap-2 pt-3 border-t border-border/50">
         {skill.readmeUrl && (
           <Button
             variant="ghost"
             size="sm"
             onClick={handleOpenGithub}
-            disabled={loading}
+            disabled={disabled}
             className="flex-1"
+            aria-label={t("skills.discovery.viewSkill", { name: skill.name })}
           >
             <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
             {t("skills.view")}
@@ -134,31 +124,29 @@ export function SkillCard({
           <Button
             variant="outline"
             size="sm"
-            onClick={handleUninstall}
-            disabled={loading}
-            className="flex-1 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/50 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
+            onClick={onOpenInstalled}
+            disabled={disabled || !onOpenInstalled}
+            className="flex-1"
           >
-            {loading ? (
-              <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-            ) : (
-              <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-            )}
-            {loading ? t("skills.uninstalling") : t("skills.uninstall")}
+            <Settings2 className="h-3.5 w-3.5 mr-1.5" />
+            {t("skills.discovery.manageInstalled")}
           </Button>
         ) : (
           <Button
-            variant="mcp"
+            variant="default"
             size="sm"
-            onClick={handleInstall}
-            disabled={loading || !skill.repoOwner}
+            onClick={() => void onInstall(skill.key)}
+            disabled={disabled || !skill.repoOwner}
             className="flex-1"
           >
-            {loading ? (
+            {installing ? (
               <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
             ) : (
               <Download className="h-3.5 w-3.5 mr-1.5" />
             )}
-            {loading ? t("skills.installing") : t("skills.install")}
+            {installing
+              ? t("skills.installing")
+              : t("skills.discovery.installTo", { app: targetAppLabel })}
           </Button>
         )}
       </CardFooter>

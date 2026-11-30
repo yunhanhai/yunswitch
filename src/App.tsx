@@ -54,7 +54,6 @@ import {
   withoutSharedChannelBinding,
 } from "@/utils/sharedChannel";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
-import { useScanUnmanagedSkills } from "@/hooks/useSkills";
 import {
   extractErrorMessage,
   translatePiProviderMutationError,
@@ -282,10 +281,6 @@ function App() {
   const mcpPanelRef = useRef<any>(null);
   const skillsPageRef = useRef<any>(null);
   const unifiedSkillsPanelRef = useRef<any>(null);
-  // 订阅未管理 Skill 的共享缓存（实际扫描由 UnifiedSkillsPanel 进入页面时触发）。
-  // 这里 enabled 默认 false，仅用于「导入」按钮的绿点提示，不主动发起扫描。
-  const { data: unmanagedSkills } = useScanUnmanagedSkills();
-  const hasUnmanagedSkills = (unmanagedSkills?.length ?? 0) > 0;
   const addActionButtonClass =
     "bg-orange-500 hover:bg-orange-600 dark:bg-orange-500 dark:hover:bg-orange-600 text-white shadow-lg shadow-orange-500/30 dark:shadow-orange-500/40 rounded-full w-8 h-8";
 
@@ -1218,6 +1213,8 @@ function App() {
           return (
             <SkillsPage
               ref={skillsPageRef}
+              onOpenInstalled={() => setCurrentView("skills")}
+              onNavigationBlockedChange={setSkillsNavigationBusy}
               initialApp={
                 sharedFeatureApp === "openclaw" ? "claude" : sharedFeatureApp
               }
@@ -1693,29 +1690,6 @@ function App() {
                       size="sm"
                       disabled={skillsManagementBusy}
                       onClick={() =>
-                        unifiedSkillsPanelRef.current?.openImport()
-                      }
-                      className="relative hover:bg-black/5 disabled:opacity-100 dark:hover:bg-white/5"
-                      title={
-                        hasUnmanagedSkills
-                          ? t("skills.unmanagedAvailable")
-                          : undefined
-                      }
-                    >
-                      <Download className="w-4 h-4 mr-2" />
-                      {t("skills.import")}
-                      {hasUnmanagedSkills && (
-                        <span
-                          className="absolute top-1 right-1 h-2 w-2 rounded-full bg-green-500"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={skillsManagementBusy}
-                      onClick={() =>
                         unifiedSkillsPanelRef.current?.openDiscovery()
                       }
                       className="hover:bg-black/5 disabled:opacity-100 dark:hover:bg-white/5"
@@ -1733,6 +1707,7 @@ function App() {
                           key={key}
                           variant="ghost"
                           size="sm"
+                          disabled={skillsNavigationBusy}
                           onClick={() => execute(skillsPageRef.current)}
                           className="hover:bg-black/5 dark:hover:bg-white/5"
                         >

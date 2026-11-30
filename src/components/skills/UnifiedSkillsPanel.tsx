@@ -7,6 +7,10 @@ import {
   RefreshCw,
   Loader2,
   Search,
+  FolderSearch,
+  FolderArchive,
+  CheckCircle2,
+  Circle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -34,7 +38,8 @@ import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { settingsApi, skillsApi } from "@/lib/api";
 import { toast } from "sonner";
-import { SKILLS_APP_IDS } from "@/config/appConfig";
+import { SkillsHelpButton } from "./SkillsHelpButton";
+import { SKILLS_APP_IDS, APP_ICON_MAP } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
@@ -102,11 +107,19 @@ const UnifiedSkillsPanel = React.forwardRef<
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [skillFilter, setSkillFilter] = useState<
+    "all" | "enabled" | "disabled" | "local"
+  >("all");
   const [writePending, setWritePending] = useState(false);
   const writeLockRef = React.useRef(false);
   const checkUpdatesLockRef = React.useRef(false);
 
-  const { data: skills, isLoading } = useInstalledSkills();
+  const {
+    data: skills,
+    isLoading,
+    isError: installedError,
+    refetch: refetchInstalled,
+  } = useInstalledSkills();
   const {
     data: skillBackups = [],
     refetch: refetchSkillBackups,
@@ -238,9 +251,12 @@ const UnifiedSkillsPanel = React.forwardRef<
     if (!skills) return [];
 
     const query = searchQuery.trim().toLocaleLowerCase();
-    if (!query) return skills;
-
     return skills.filter((skill) => {
+      if (skillFilter === "enabled" && !skill.apps[currentApp]) return false;
+      if (skillFilter === "disabled" && skill.apps[currentApp]) return false;
+      if (skillFilter === "local" && skill.repoOwner && skill.repoName)
+        return false;
+      if (!query) return true;
       const searchableValues = [
         skill.name,
         skill.id,
@@ -257,7 +273,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         value?.toLocaleLowerCase().includes(query),
       );
     });
-  }, [searchQuery, skills]);
+  }, [searchQuery, skills, skillFilter, currentApp]);
 
   const pendingApp = bulkToggleAppMutation.isPending
     ? bulkToggleAppMutation.variables?.app
@@ -265,11 +281,38 @@ const UnifiedSkillsPanel = React.forwardRef<
       ? toggleAppMutation.variables?.app
       : null;
 
-  const handleToggleApp = async (id: string, app: AppId, enabled: boolean) => {
-    if (!beginWrite()) return;
+  const handleToggleApp = async (
+    id: string,
+    app: AppId,
+    enabled: boolean,
+    confirmed = false,
+  ) => {
+    if (enabled && !confirmed) {
+      if (
+        checkUpdatesLockRef.current ||
+        writeLockRef.current ||
+        interactionBlocked
+      )
+        return;
+      const skill = skills?.find((item) => item.id === id);
+      if (!skill) return;
+      setConfirmDialog({
+        isOpen: true,
+        title: t("skills.review.enableTitle"),
+        message: t("skills.review.enableBody", {
+          name: skill.name,
+          app: APP_ICON_MAP[app].label,
+        }),
+        confirmText: t("skills.review.enableConfirm"),
+        onConfirm: () => void handleToggleApp(id, app, true, true),
+      });
+      return;
+    }
+    if (!beginWrite(confirmed)) return;
 
     try {
       await toggleAppMutation.mutateAsync({ id, app, enabled });
+      if (confirmed) setConfirmDialog(null);
     } catch (error) {
       toast.error(t("common.error"), { description: String(error) });
     } finally {
@@ -277,8 +320,34 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
-  const handleToggleAll = async (app: AppId, enabled: boolean) => {
-    if (!skills || !beginWrite()) return;
+  const handleToggleAll = async (
+    app: AppId,
+    enabled: boolean,
+    confirmed = false,
+  ) => {
+    if (!skills) return;
+    if (enabled && !confirmed) {
+      if (
+        checkUpdatesLockRef.current ||
+        writeLockRef.current ||
+        interactionBlocked
+      )
+        return;
+      const selected = skills.filter((skill) => !skill.apps[app]);
+      if (!selected.length) return;
+      setConfirmDialog({
+        isOpen: true,
+        title: t("skills.review.enableTitle"),
+        message: t("skills.review.bulkEnableBody", {
+          app: APP_ICON_MAP[app].label,
+          names: selected.map((item) => item.name).join("、"),
+        }),
+        confirmText: t("skills.review.enableConfirm"),
+        onConfirm: () => void handleToggleAll(app, true, true),
+      });
+      return;
+    }
+    if (!beginWrite(confirmed)) return;
 
     const ids = skills
       .filter((skill) => Boolean(skill.apps[app]) !== enabled)
@@ -294,6 +363,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         app,
         enabled,
       });
+      if (confirmed) setConfirmDialog(null);
       if (result.failed.length > 0) {
         toast.error(
           t("common.bulkToggleFailed", { count: result.failed.length }),
@@ -363,7 +433,7 @@ const UnifiedSkillsPanel = React.forwardRef<
   const handleOpenImport = async () => {
     if (!beginWrite()) return;
     try {
-      const result = await scanUnmanaged();
+      const result = await scanUnmanaged({ throwOnError: true });
       if (!result.data || result.data.length === 0) {
         toast.success(t("skills.noUnmanagedFound"), { closeButton: true });
         return;
@@ -376,11 +446,27 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
-  const handleImport = async (imports: ImportSkillSelection[]) => {
+  const handleImport = async (
+    imports: ImportSkillSelection[],
+    confirmed = false,
+  ) => {
+    if (!confirmed) {
+      setConfirmDialog({
+        isOpen: true,
+        title: t("skills.review.importTitle"),
+        message: t("skills.review.importBody", {
+          names: imports.map((item) => item.directory).join("、"),
+        }),
+        confirmText: t("skills.review.importConfirm"),
+        onConfirm: () => void handleImport(imports, true),
+      });
+      return;
+    }
     if (!beginWrite(true)) return;
     try {
       const imported = await importMutation.mutateAsync(imports);
       setImportDialogOpen(false);
+      setConfirmDialog(null);
       toast.success(t("skills.importSuccess", { count: imported.length }), {
         closeButton: true,
       });
@@ -391,17 +477,38 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
-  const handleInstallFromZip = async () => {
-    if (!beginWrite()) return;
+  const handleInstallFromZip = async (selectedPath?: string) => {
+    if (!selectedPath) {
+      if (!beginWrite()) return;
+      try {
+        const filePath = await skillsApi.openZipFileDialog();
+        if (!filePath) return;
+        setConfirmDialog({
+          isOpen: true,
+          title: t("skills.review.zipTitle"),
+          message: t("skills.review.zipBody", {
+            file: filePath.split(/[\\/]/).pop(),
+            app: APP_ICON_MAP[currentApp].label,
+          }),
+          confirmText: t("skills.review.installConfirm"),
+          onConfirm: () => void handleInstallFromZip(filePath),
+        });
+      } catch {
+        toast.error(t("skills.installFailed"));
+      } finally {
+        endWrite();
+      }
+      return;
+    }
+    if (!beginWrite(true)) return;
     try {
-      const filePath = await skillsApi.openZipFileDialog();
-      if (!filePath) return;
-
+      const filePath = selectedPath;
       const installed = await installFromZipMutation.mutateAsync({
         filePath,
         currentApp,
       });
 
+      setConfirmDialog(null);
       if (installed.length === 0) {
         toast.info(t("skills.installFromZip.noSkillsFound"), {
           closeButton: true,
@@ -438,7 +545,7 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
     checkUpdatesLockRef.current = true;
     try {
-      const result = await checkUpdates();
+      const result = await checkUpdates({ throwOnError: true });
       const updates = result.data || [];
       if (updates.length === 0) {
         toast.success(t("skills.noUpdates"), { closeButton: true });
@@ -454,10 +561,36 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
-  const handleUpdateSkill = async (skill: InstalledSkill) => {
-    if (!beginWrite()) return;
+  const handleUpdateSkill = async (
+    skill: InstalledSkill,
+    confirmed = false,
+  ) => {
+    if (!confirmed) {
+      if (
+        checkUpdatesLockRef.current ||
+        writeLockRef.current ||
+        interactionBlocked
+      )
+        return;
+      setConfirmDialog({
+        isOpen: true,
+        title: t("skills.review.replaceTitle"),
+        message: t("skills.review.updateBody", {
+          name: skill.name,
+          apps:
+            SKILLS_APP_IDS.filter((app) => skill.apps[app])
+              .map((app) => APP_ICON_MAP[app].label)
+              .join("、") || t("skills.workspace.noApps"),
+        }),
+        confirmText: t("skills.review.replaceConfirm"),
+        onConfirm: () => void handleUpdateSkill(skill, true),
+      });
+      return;
+    }
+    if (!beginWrite(true)) return;
     try {
       const updated = await updateSkillMutation.mutateAsync(skill.id);
+      setConfirmDialog(null);
       toast.success(t("skills.updateSuccess", { name: updated.name }), {
         closeButton: true,
       });
@@ -468,8 +601,21 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
-  const handleUpdateAll = async () => {
-    if (applicableSkillUpdates.length === 0 || !beginWrite()) {
+  const handleUpdateAll = async (confirmed = false) => {
+    if (!confirmed) {
+      if (interactionBlocked || !applicableSkillUpdates.length) return;
+      setConfirmDialog({
+        isOpen: true,
+        title: t("skills.review.replaceTitle"),
+        message: t("skills.review.updateAllBody", {
+          names: applicableSkillUpdates.map((item) => item.name).join("、"),
+        }),
+        confirmText: t("skills.review.replaceConfirm"),
+        onConfirm: () => void handleUpdateAll(true),
+      });
+      return;
+    }
+    if (applicableSkillUpdates.length === 0 || !beginWrite(true)) {
       return;
     }
     setIsUpdatingAll(true);
@@ -487,6 +633,7 @@ const UnifiedSkillsPanel = React.forwardRef<
       }
     } finally {
       setIsUpdatingAll(false);
+      setConfirmDialog(null);
       endWrite();
     }
     if (successCount > 0) {
@@ -509,7 +656,25 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
-  const handleRestoreFromBackup = async (backupId: string) => {
+  const handleRestoreFromBackup = async (
+    backupId: string,
+    confirmed = false,
+  ) => {
+    if (!confirmed) {
+      const backup = skillBackups.find((item) => item.backupId === backupId);
+      if (!backup) return;
+      setConfirmDialog({
+        isOpen: true,
+        title: t("skills.review.restoreTitle"),
+        message: t("skills.review.restoreBody", {
+          name: backup.skill.name,
+          app: APP_ICON_MAP[currentApp].label,
+        }),
+        confirmText: t("skills.review.restoreConfirm"),
+        onConfirm: () => void handleRestoreFromBackup(backupId, true),
+      });
+      return;
+    }
     if (!beginWrite(true)) return;
     try {
       const restored = await restoreBackupMutation.mutateAsync({
@@ -517,6 +682,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         currentApp,
       });
       setRestoreDialogOpen(false);
+      setConfirmDialog(null);
       toast.success(
         t("skills.restoreFromBackup.success", { name: restored.name }),
         {
@@ -614,13 +780,57 @@ const UnifiedSkillsPanel = React.forwardRef<
       }
     },
     openImport: handleOpenImport,
-    openInstallFromZip: handleInstallFromZip,
+    openInstallFromZip: () => void handleInstallFromZip(),
     openRestoreFromBackup: handleOpenRestoreFromBackup,
     checkUpdates: handleCheckUpdates,
   }));
 
   return (
-    <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
+    <div
+      className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden"
+      data-testid="skills-library"
+    >
+      <div className="mb-4 flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1">
+            <h2 className="text-xl font-semibold tracking-tight">
+              {t("skills.workspace.title")}
+            </h2>
+            <SkillsHelpButton disabled={writePending} />
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {t("skills.workspace.subtitle", {
+              app: APP_ICON_MAP[currentApp].label,
+            })}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={interactionBlocked}
+          onClick={() => void handleOpenImport()}
+          className="shrink-0 gap-2"
+          data-testid="skills-scan-local"
+        >
+          <FolderSearch className="h-4 w-4" aria-hidden="true" />
+          {t("skills.workspace.scanLocal")}
+        </Button>
+      </div>
+      {installedError && (
+        <div
+          role="alert"
+          className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-destructive/30 px-4 py-3 text-sm"
+        >
+          <span>{t("skills.workspace.loadError")}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refetchInstalled()}
+          >
+            {t("common.retry")}
+          </Button>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
           <AppCountBar
@@ -645,7 +855,7 @@ const UnifiedSkillsPanel = React.forwardRef<
             variant="outline"
             size="sm"
             className="h-7 text-xs gap-1 whitespace-nowrap disabled:opacity-100"
-            onClick={handleUpdateAll}
+            onClick={() => void handleUpdateAll()}
             disabled={interactionBlocked}
           >
             {isUpdatingAll ? (
@@ -662,6 +872,24 @@ const UnifiedSkillsPanel = React.forwardRef<
         </div>
       </div>
 
+      <div
+        className="mb-3 flex flex-wrap items-center gap-2"
+        aria-label={t("skills.workspace.filters")}
+      >
+        {(["all", "enabled", "disabled", "local"] as const).map((filter) => (
+          <Button
+            key={filter}
+            type="button"
+            variant={skillFilter === filter ? "secondary" : "ghost"}
+            size="sm"
+            aria-pressed={skillFilter === filter}
+            onClick={() => setSkillFilter(filter)}
+            className="h-8"
+          >
+            {t(`skills.workspace.filter.${filter}`)}
+          </Button>
+        ))}
+      </div>
       <ManagementListSearch
         value={searchQuery}
         onValueChange={setSearchQuery}
@@ -676,7 +904,8 @@ const UnifiedSkillsPanel = React.forwardRef<
             <div className="text-center py-12 text-muted-foreground">
               {t("skills.loading")}
             </div>
-          ) : !skills || skills.length === 0 ? (
+          ) : installedError && !skills?.length ? null : !skills ||
+            skills.length === 0 ? (
             <div className="text-center py-12">
               <div className="w-16 h-16 mx-auto mb-4 bg-muted rounded-full flex items-center justify-center">
                 <Sparkles size={24} className="text-muted-foreground" />
@@ -687,11 +916,33 @@ const UnifiedSkillsPanel = React.forwardRef<
               <p className="text-muted-foreground text-sm">
                 {t("skills.noInstalledDescription")}
               </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                <Button disabled={interactionBlocked} onClick={onOpenDiscovery}>
+                  {t("skills.discover")}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={interactionBlocked}
+                  onClick={() => void handleInstallFromZip()}
+                >
+                  <FolderArchive className="mr-2 h-4 w-4" />
+                  {t("skills.installFromZip.button")}
+                </Button>
+              </div>
             </div>
           ) : filteredSkills.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center text-muted-foreground">
               <Search className="mb-4 h-10 w-10 opacity-40" />
               <p className="text-sm">{t("skills.noInstalledSearchResults")}</p>
+              <Button
+                variant="link"
+                onClick={() => {
+                  setSearchQuery("");
+                  setSkillFilter("all");
+                }}
+              >
+                {t("skills.workspace.clearFilters")}
+              </Button>
             </div>
           ) : (
             <TooltipProvider delayDuration={300}>
@@ -700,6 +951,7 @@ const UnifiedSkillsPanel = React.forwardRef<
                   <InstalledSkillListItem
                     key={skill.id}
                     skill={skill}
+                    currentApp={currentApp}
                     hasUpdate={!!updatesMap[skill.id]}
                     isUpdating={
                       updateSkillMutation.isPending &&
@@ -761,6 +1013,7 @@ UnifiedSkillsPanel.displayName = "UnifiedSkillsPanel";
 interface InstalledSkillListItemProps {
   skill: InstalledSkill;
   appIds: AppId[];
+  currentApp: AppId;
   hasUpdate?: boolean;
   isUpdating?: boolean;
   actionsDisabled?: boolean;
@@ -773,6 +1026,7 @@ interface InstalledSkillListItemProps {
 const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   skill,
   appIds,
+  currentApp,
   hasUpdate,
   isUpdating,
   actionsDisabled,
@@ -802,26 +1056,27 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   return (
     <ListItemRow isLast={isLast}>
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-1.5">
-          <span className="font-medium text-sm text-foreground truncate">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-medium text-sm text-foreground break-words">
             {skill.name}
           </span>
           {skill.readmeUrl && (
             <button
               type="button"
               onClick={openDocs}
-              className="text-muted-foreground/60 hover:text-foreground flex-shrink-0"
+              aria-label={t("skills.workspace.readDocs", { name: skill.name })}
+              className="rounded p-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ExternalLink size={12} />
             </button>
           )}
-          <span className="text-xs text-muted-foreground/50 flex-shrink-0">
+          <span className="text-xs text-muted-foreground break-all">
             {sourceLabel}
           </span>
           {hasUpdate && (
             <Badge
               variant="outline"
-              className="shrink-0 text-[10px] px-1.5 py-0 h-4 border-amber-500 text-amber-600 dark:text-amber-400"
+              className="shrink-0 text-xs px-1.5 py-0 border-amber-500 text-amber-600 dark:text-amber-400"
             >
               {t("skills.updateAvailable")}
             </Badge>
@@ -837,15 +1092,30 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
         )}
       </div>
 
-      <AppToggleGroup
-        apps={skill.apps}
-        onToggle={(app, enabled) => onToggleApp(skill.id, app, enabled)}
-        appIds={appIds}
-        disabled={actionsDisabled}
-      />
+      <div className="flex shrink-0 flex-col items-end gap-2">
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          {skill.apps[currentApp] ? (
+            <CheckCircle2 className="h-3.5 w-3.5 text-primary" />
+          ) : (
+            <Circle className="h-3.5 w-3.5" />
+          )}
+          {t(
+            skill.apps[currentApp]
+              ? "skills.workspace.enabledFor"
+              : "skills.workspace.disabledFor",
+            { app: APP_ICON_MAP[currentApp].label },
+          )}
+        </span>
+        <AppToggleGroup
+          apps={skill.apps}
+          onToggle={(app, enabled) => onToggleApp(skill.id, app, enabled)}
+          appIds={appIds}
+          disabled={actionsDisabled}
+        />
+      </div>
 
       <div
-        className="flex-shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
+        className="flex-shrink-0 flex items-center gap-1"
         style={hasUpdate ? { opacity: 1 } : undefined}
       >
         {hasUpdate && onUpdate && (
@@ -1031,6 +1301,18 @@ const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
   onClose,
 }) => {
   const { t } = useTranslation();
+  const [query, setQuery] = useState("");
+  const visible = skills.filter((skill) =>
+    [
+      skill.name,
+      skill.description,
+      skill.directory,
+      skill.path,
+      ...skill.foundIn,
+    ].some((value) =>
+      value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+    ),
+  );
   const [selected, setSelected] = useState<Set<string>>(
     new Set(skills.map((s) => s.directory)),
   );
@@ -1084,21 +1366,47 @@ const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div className="bg-background rounded-xl p-6 max-w-lg w-full mx-4 shadow-xl max-h-[80vh] flex flex-col">
-          <h2 className="text-lg font-semibold mb-2">{t("skills.import")}</h2>
-          <p className="text-sm text-muted-foreground mb-4">
-            {t("skills.importDescription")}
-          </p>
-
-          <div className="flex-1 overflow-y-auto space-y-2 mb-4">
-            {skills.map((skill) => (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open && !isImporting) onClose();
+        }}
+      >
+        <DialogContent
+          zIndex="alert"
+          className="max-w-2xl"
+          overlayClassName="backdrop-blur-none"
+        >
+          <DialogHeader>
+            <DialogTitle>{t("skills.workspace.scanLocal")}</DialogTitle>
+            <DialogDescription>
+              {t("skills.importDescription")}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="px-6">
+            <ManagementListSearch
+              value={query}
+              onValueChange={setQuery}
+              placeholder={t("skills.workspace.localSearch")}
+              ariaLabel={t("skills.workspace.localSearch")}
+              clearLabel={t("common.clear")}
+            />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto space-y-2 px-6 py-2">
+            {visible.length === 0 && (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                {t("skills.noInstalledSearchResults")}
+              </p>
+            )}
+            {visible.map((skill) => (
               <div
                 key={skill.directory}
                 className="flex items-start gap-3 p-3 rounded-lg border hover:bg-muted"
               >
                 <input
                   type="checkbox"
+                  aria-label={skill.name}
+                  disabled={isImporting}
                   checked={selected.has(skill.directory)}
                   onChange={() => toggleSelect(skill.directory)}
                   className="mt-1"
@@ -1141,10 +1449,11 @@ const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
                         }));
                       }}
                       appIds={IMPORT_SKILLS_APP_IDS}
+                      disabled={isImporting}
                     />
                   </div>
                   <div
-                    className="text-xs text-muted-foreground/50 mt-1 truncate"
+                    className="text-xs text-muted-foreground mt-1 break-all"
                     title={skill.path}
                   >
                     {skill.path}
@@ -1154,7 +1463,7 @@ const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
             ))}
           </div>
 
-          <div className="flex justify-end gap-3">
+          <DialogFooter>
             <Button variant="outline" onClick={onClose} disabled={isImporting}>
               {t("common.cancel")}
             </Button>
@@ -1164,9 +1473,9 @@ const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
             >
               {t("skills.importSelected", { count: selected.size })}
             </Button>
-          </div>
-        </div>
-      </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </TooltipProvider>
   );
 };

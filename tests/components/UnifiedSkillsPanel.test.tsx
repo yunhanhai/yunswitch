@@ -209,7 +209,9 @@ describe("UnifiedSkillsPanel", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("skills.import")).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).toHaveTextContent(
+        "skills.workspace.scanLocal",
+      );
       expect(screen.getByText("Shared Skill")).toBeInTheDocument();
       expect(screen.getByText("/tmp/shared-skill")).toBeInTheDocument();
     });
@@ -217,6 +219,12 @@ describe("UnifiedSkillsPanel", () => {
     await act(async () => {
       screen.getByText("skills.importSelected").click();
     });
+    expect(importSkillsMock).not.toHaveBeenCalled();
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "skills.review.importConfirm" }),
+      );
 
     await waitFor(() => {
       expect(importSkillsMock).toHaveBeenCalledWith([
@@ -397,6 +405,10 @@ describe("UnifiedSkillsPanel", () => {
       "Visible Skill",
     );
     await user.click(screen.getByText("Claude:").closest("button")!);
+    expect(bulkToggleSkillAppMock).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.enableConfirm" }),
+    );
 
     await waitFor(() => {
       expect(bulkToggleSkillAppMock).toHaveBeenCalledWith({
@@ -416,6 +428,10 @@ describe("UnifiedSkillsPanel", () => {
 
     const user = userEvent.setup();
     await user.click(screen.getByText("Claude:").closest("button")!);
+    expect(bulkToggleSkillAppMock).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.enableConfirm" }),
+    );
 
     await waitFor(() => {
       expect(bulkToggleSkillAppMock).toHaveBeenCalledWith({
@@ -458,6 +474,10 @@ describe("UnifiedSkillsPanel", () => {
 
     const user = userEvent.setup();
     await user.click(screen.getByText("Claude:").closest("button")!);
+    expect(bulkToggleSkillAppMock).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.enableConfirm" }),
+    );
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith("common.bulkToggleFailed", {
@@ -668,6 +688,13 @@ describe("UnifiedSkillsPanel", () => {
       }),
     );
 
+    expect(updateSkillMock).not.toHaveBeenCalled();
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "skills.review.replaceConfirm" }),
+      );
+
     await waitFor(() => {
       expect(updateSkillMock).toHaveBeenCalledTimes(1);
       expect(updateSkillMock).toHaveBeenCalledWith("installed-id");
@@ -858,5 +885,104 @@ describe("UnifiedSkillsPanel", () => {
       screen.queryByRole("button", { name: "Pi" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Claude" })).toBeInTheDocument();
+  });
+});
+
+describe("Skills help and replacement review", () => {
+  beforeEach(() => {
+    installedSkillsMock = [];
+    skillUpdatesMock = [];
+    checkUpdatesFetching = false;
+    toggleSkillAppPending = false;
+    bulkToggleSkillAppPending = false;
+  });
+  it("opens optional help without changing skills", async () => {
+    renderPanel();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "skills.guide.open" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "skills.guide.replaceBody",
+    );
+    expect(updateSkillMock).not.toHaveBeenCalled();
+    expect(scanUnmanagedMock).not.toHaveBeenCalled();
+  });
+  it("cancels replacement without starting an update, then explicitly confirms", async () => {
+    installedSkillsMock = [
+      makeInstalledSkill({
+        id: "replace-me",
+        name: "My edited skill",
+        apps: { codex: true },
+      }),
+    ];
+    skillUpdatesMock = [
+      { id: "replace-me", name: "My edited skill", remoteHash: "next" },
+    ];
+    updateSkillMock.mockResolvedValue(installedSkillsMock[0]);
+    renderPanel();
+    const user = userEvent.setup();
+    await user.click(screen.getByTitle("skills.update"));
+    expect(updateSkillMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "skills.review.replaceTitle",
+    );
+    await user.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(updateSkillMock).not.toHaveBeenCalled();
+    await user.click(screen.getByTitle("skills.update"));
+    await user.click(
+      screen.getByRole("button", { name: "skills.review.replaceConfirm" }),
+    );
+    await waitFor(() =>
+      expect(updateSkillMock).toHaveBeenCalledWith("replace-me"),
+    );
+  });
+  it("filters by local source and current-app status", async () => {
+    installedSkillsMock = [
+      makeInstalledSkill({
+        id: "local",
+        name: "Local document",
+        repoOwner: undefined,
+        repoName: undefined,
+        apps: { claude: true },
+      }),
+      makeInstalledSkill({ id: "remote", name: "Remote review" }),
+    ];
+    renderPanel();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "skills.workspace.filter.local" }),
+    );
+    expect(screen.getByText("Local document")).toBeVisible();
+    expect(screen.queryByText("Remote review")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "skills.workspace.filter.disabled" }),
+    );
+    expect(screen.getByText("Remote review")).toBeVisible();
+    expect(screen.queryByText("Local document")).not.toBeInTheDocument();
+  });
+  it("searches scanned local paths before confirmation", async () => {
+    scanUnmanagedMock.mockResolvedValue({
+      data: [
+        {
+          directory: "shared-skill",
+          name: "Shared Skill",
+          description: "Imported",
+          foundIn: ["grokbuild"],
+          path: "/tmp/shared-skill",
+        },
+      ],
+    });
+    renderPanel();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("skills-scan-local"));
+    const dialog = await screen.findByRole("dialog");
+    const search = within(dialog).getByRole("textbox", {
+      name: "skills.workspace.localSearch",
+    });
+    await user.type(search, "no-match");
+    expect(within(dialog).queryByText("Shared Skill")).not.toBeInTheDocument();
+    await user.clear(search);
+    await user.type(search, "/tmp/shared");
+    expect(within(dialog).getByText("Shared Skill")).toBeVisible();
+    expect(importSkillsMock).not.toHaveBeenCalled();
   });
 });
