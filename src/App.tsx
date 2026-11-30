@@ -1218,6 +1218,8 @@ function App() {
           return (
             <SkillsPage
               ref={skillsPageRef}
+              onOpenInstalled={() => setCurrentView("skills")}
+              onNavigationBlockedChange={setSkillsNavigationBusy}
               initialApp={
                 sharedFeatureApp === "openclaw" ? "claude" : sharedFeatureApp
               }
@@ -1733,6 +1735,7 @@ function App() {
                           key={key}
                           variant="ghost"
                           size="sm"
+                          disabled={skillsNavigationBusy}
                           onClick={() => execute(skillsPageRef.current)}
                           className="hover:bg-black/5 dark:hover:bg-white/5"
                         >
