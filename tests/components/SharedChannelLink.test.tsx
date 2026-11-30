@@ -38,7 +38,7 @@ vi.mock("@/lib/api", () => ({
     listLinkCandidates: vi.fn(),
     previewLink: vi.fn(),
     linkExisting: vi.fn(),
-    resync: vi.fn(),
+    retryClient: vi.fn(),
   },
 }));
 
@@ -128,7 +128,7 @@ beforeEach(() => {
     async (request) => ({ ...preview(), keySource: request.keySource }),
   );
   vi.mocked(universalProvidersApi.linkExisting).mockResolvedValue(completed);
-  vi.mocked(universalProvidersApi.resync).mockResolvedValue(completed);
+  vi.mocked(universalProvidersApi.retryClient).mockResolvedValue(completed);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -315,7 +315,7 @@ describe("link existing configurations", () => {
     expect(screen.queryByTestId("link-channel-name")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Codex");
     expect(onClose).not.toHaveBeenCalled();
-    vi.mocked(universalProvidersApi.resync).mockRejectedValueOnce(
+    vi.mocked(universalProvidersApi.retryClient).mockRejectedValueOnce(
       "synthetic-secret-do-not-render",
     );
     fireEvent.click(retry);
@@ -325,16 +325,18 @@ describe("link existing configurations", () => {
     );
     fireEvent.click(retry);
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(universalProvidersApi.resync).toHaveBeenNthCalledWith(
+    expect(universalProvidersApi.retryClient).toHaveBeenNthCalledWith(
       1,
       "committed-channel",
+      "codex",
     );
-    expect(universalProvidersApi.resync).toHaveBeenNthCalledWith(
+    expect(universalProvidersApi.retryClient).toHaveBeenNthCalledWith(
       2,
       "committed-channel",
+      "codex",
     );
     expect(universalProvidersApi.linkExisting).toHaveBeenCalledOnce();
-    expect(onLinked).toHaveBeenCalledTimes(2);
+    expect(onLinked).toHaveBeenCalledTimes(3);
   });
 
   it("expires a preview before a delayed confirmation and permits a fresh preview", async () => {

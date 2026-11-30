@@ -2,6 +2,7 @@
 // Local import/sync/ZIP/backup checks use the packaged Rust commands and disk.
 // Online update/discovery responses are synthetic IPC fixtures, never downloads.
 import assert from "node:assert/strict";
+import { selectClient } from "./windows-client-navigation.mjs";
 import { mkdir, readFile, writeFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -152,7 +153,7 @@ export async function exerciseSkills(cdp, { check, until, label, powershell }) {
   );
 
   await showProviders();
-  await click('button[title="Claude Code"]');
+  await selectClient(cdp, until, "Claude Code");
   // Observe real writes and replace only remote-dependent/read-picker IPCs.
   await cdp.evaluate(`(() => {
     const original=window.fetch;

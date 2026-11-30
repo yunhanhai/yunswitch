@@ -923,6 +923,69 @@ pub async fn save_shared_channel(
 }
 
 #[tauri::command]
+pub async fn preview_channel_change(
+    app: AppHandle,
+    provider: UniversalProvider,
+) -> Result<crate::services::provider::ChannelChangePreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        ProviderService::preview_channel_change(state.inner(), provider)
+            .map_err(|_| "channel_workbench.preview_again".into())
+    })
+    .await
+    .map_err(|_| "channel_workbench.preview_again".to_string())?
+}
+
+#[tauri::command]
+pub async fn apply_channel_change(
+    app: AppHandle,
+    provider: UniversalProvider,
+    token: String,
+) -> Result<crate::services::provider::SharedChannelSaveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let id = provider.id.clone();
+        let result = ProviderService::apply_channel_change(state.inner(), provider, token)
+            .map_err(|_| "channel_workbench.preview_again".to_string())?;
+        emit_universal_provider_synced(&app, "save", &id);
+        Ok(result)
+    })
+    .await
+    .map_err(|_| "channel_workbench.preview_again".to_string())?
+}
+
+#[tauri::command]
+pub async fn get_channel_status(
+    app: AppHandle,
+    id: String,
+) -> Result<crate::services::provider::ChannelStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        ProviderService::channel_status(state.inner(), &id)
+            .map_err(|_| "channel_workbench.status_failed".into())
+    })
+    .await
+    .map_err(|_| "channel_workbench.status_failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn retry_channel_client(
+    app: AppHandle,
+    id: String,
+    app_type: String,
+) -> Result<crate::services::provider::SharedChannelSaveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let result = ProviderService::retry_channel_client(state.inner(), &id, &app_type)
+            .map_err(|_| "channel_workbench.sync_failed".to_string())?;
+        emit_universal_provider_synced(&app, "sync", &id);
+        Ok(result)
+    })
+    .await
+    .map_err(|_| "channel_workbench.sync_failed".to_string())?
+}
+
+#[tauri::command]
 pub async fn resync_shared_channel(
     app: AppHandle,
     id: String,

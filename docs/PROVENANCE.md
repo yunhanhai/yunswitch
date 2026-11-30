@@ -57,6 +57,8 @@ HTTP 解码接线、预算和取消管理由本项目实现，位于 `src-tauri/
 
 ## 后续引入记录
 
+2026-11-30 的[渠道接入工作台](CHANNEL-WORKBENCH.md)基于本仓库 `f3747e96` 的共享渠道、显式关联签名、事务保存、客户端投影与诊断机制实现，新增产品流程和状态说明，没有复制新的第三方代码或资源。没有把此前固定快照的竞品调查当作最新版事实；本轮不更新用户指定的本机 shim 运行目录。
+
 2026-11-23 的[流安全改进](STREAM-SAFETY.md)参考了以下固定快照的安全错误及流收尾设计，按 YunSwitch 的 Rust 转换器、用量解析器与诊断机制自行实现，没有复制代码或资源、引入依赖：
 
 - [AI SDK](https://github.com/vercel/ai/tree/fac1d6a5882903594278edef0d58859d25c80ae8)，Apache-2.0，参考 `packages/ai/src/ui-message-stream/create-ui-message-stream.ts` 的安全错误默认值与 `ui-message-stream-outcome.ts` 的结果建模。

@@ -5,6 +5,8 @@ import type {
   UniversalProvider,
   UniversalProvidersMap,
   SharedChannelApp,
+  ChannelChangePreview,
+  ChannelStatus,
   SharedChannelSaveResult,
   SharedChannelLinkCandidates,
   SharedChannelLinkRequest,
@@ -223,6 +225,26 @@ export const providersApi = {
 // ============================================================================
 
 export const universalProvidersApi = {
+  async previewChange(
+    provider: UniversalProvider,
+  ): Promise<ChannelChangePreview> {
+    return invoke("preview_channel_change", { provider });
+  },
+  async applyChange(
+    provider: UniversalProvider,
+    token: string,
+  ): Promise<SharedChannelSaveResult> {
+    return invoke("apply_channel_change", { provider, token });
+  },
+  async status(id: string): Promise<ChannelStatus> {
+    return invoke("get_channel_status", { id });
+  },
+  async retryClient(
+    id: string,
+    appType: SharedChannelApp,
+  ): Promise<SharedChannelSaveResult> {
+    return invoke("retry_channel_client", { id, appType });
+  },
   async listLinkCandidates(): Promise<SharedChannelLinkCandidates> {
     return await invoke("list_shared_channel_link_candidates");
   },

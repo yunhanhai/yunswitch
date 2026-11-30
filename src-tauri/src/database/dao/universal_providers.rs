@@ -115,6 +115,50 @@ fn release_child(
 }
 
 impl Database {
+    /// Read-only state used by channel previews and compared inside the write
+    /// transaction. Includes auxiliary writes that do not take app switch locks.
+    fn channel_edit_snapshot_in_connection(
+        conn: &rusqlite::Connection,
+        draft: &UniversalProvider,
+    ) -> Result<serde_json::Value, AppError> {
+        use rusqlite::OptionalExtension;
+        let channel = read_channels(conn)?.remove(&draft.id);
+        let mut sources = Vec::new();
+        for app in ["claude", "codex", "gemini"] {
+            let child = Self::get_provider_in_connection(conn, &draft.child_id(app), app)?;
+            let current: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM providers WHERE app_type = ?1 AND is_current = 1",
+                    [app],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let common: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [format!("common_config_{app}")],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let enabled: Option<bool> = conn
+                .query_row(
+                    "SELECT enabled FROM proxy_config WHERE app_type = ?1",
+                    [app],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            sources.push(serde_json::json!({"app":app,"child":child,"current":current,"common":common,"takeoverEnabled":enabled}));
+        }
+        Ok(serde_json::json!({"channel":channel,"sources":sources}))
+    }
+
+    pub(crate) fn channel_edit_snapshot(
+        &self,
+        draft: &UniversalProvider,
+    ) -> Result<serde_json::Value, AppError> {
+        let conn = lock_conn!(self.conn);
+        Self::channel_edit_snapshot_in_connection(&conn, draft)
+    }
     pub fn get_all_universal_providers(
         &self,
     ) -> Result<HashMap<String, UniversalProvider>, AppError> {
@@ -149,10 +193,25 @@ impl Database {
         children: &[(String, Provider)],
         removed_apps: &[String],
     ) -> Result<(), AppError> {
+        self.save_shared_channel_children_checked(provider, children, removed_apps, None)
+    }
+
+    pub(crate) fn save_shared_channel_children_checked(
+        &self,
+        provider: &UniversalProvider,
+        children: &[(String, Provider)],
+        removed_apps: &[String],
+        expected: Option<(&UniversalProvider, &serde_json::Value)>,
+    ) -> Result<(), AppError> {
         let mut conn = lock_conn!(self.conn);
         let tx = conn
             .transaction()
             .map_err(|error| AppError::Database(error.to_string()))?;
+        if let Some((draft, snapshot)) = expected {
+            if &Self::channel_edit_snapshot_in_connection(&tx, draft)? != snapshot {
+                return Err(AppError::Message("channel_workbench.preview_again".into()));
+            }
+        }
         let mut channels = read_channels(&tx)?;
         if let Some(previous) = channels.get(&provider.id) {
             for app in removed_apps {

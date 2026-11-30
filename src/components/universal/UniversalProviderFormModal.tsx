@@ -9,7 +9,7 @@ import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { universalProvidersApi } from "@/lib/api";
 import type {
-  Provider,
+  ChannelChangePreview,
   SharedChannelApp,
   SharedChannelSaveResult,
   UniversalProvider,
@@ -26,7 +26,10 @@ import { deepClone } from "@/utils/deepClone";
 interface UniversalProviderFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (provider: UniversalProvider) => Promise<SharedChannelSaveResult>;
+  onSave: (
+    provider: UniversalProvider,
+    token: string,
+  ) => Promise<SharedChannelSaveResult>;
   editingProvider?: UniversalProvider | null;
   initialPreset?: UniversalProviderPreset | null;
   initialApp?: SharedChannelApp;
@@ -60,12 +63,22 @@ export function UniversalProviderFormModal({
   const submitting = useRef(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [failedApps, setFailedApps] = useState<SharedChannelApp[]>([]);
-  const [preview, setPreview] = useState<
-    Partial<Record<SharedChannelApp, Provider>> | undefined
-  >();
+  const [preview, setPreview] = useState<ChannelChangePreview>();
   const [isPreviewing, setIsPreviewing] = useState(false);
   const previewGeneration = useRef(0);
   const initializedSession = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!preview || isSaving) return;
+    const timer = window.setTimeout(
+      () => {
+        setPreview(undefined);
+        setErrorKey("channelWorkbench.previewAgain");
+      },
+      Math.max(0, preview.expiresAt - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [preview, isSaving]);
 
   // Refreshes of the saved list must not overwrite an open draft.
   useEffect(() => {
@@ -74,6 +87,7 @@ export function UniversalProviderFormModal({
       previewGeneration.current += 1;
       setPreview(undefined);
       setDraft(null);
+      setIsPreviewing(false);
       return;
     }
     const session = editingProvider?.id ?? "new";
@@ -152,20 +166,44 @@ export function UniversalProviderFormModal({
 
   const handleSave = async () => {
     const provider = buildProvider();
-    if (!provider || !valid || submitting.current) return;
+    if (
+      !provider ||
+      !valid ||
+      submitting.current ||
+      (!preview && !failedApps.length)
+    )
+      return;
     submitting.current = true;
     setIsSaving(true);
     setErrorKey(null);
     try {
-      const result =
-        failedApps.length > 0
-          ? await universalProvidersApi.resync(provider.id)
-          : await onSave(provider);
+      let result: SharedChannelSaveResult;
+      if (failedApps.length > 0) {
+        const remaining: SharedChannelApp[] = [];
+        for (const app of failedApps) {
+          try {
+            const retry = await universalProvidersApi.retryClient(
+              provider.id,
+              app,
+            );
+            remaining.push(...retry.failedApps);
+          } catch {
+            remaining.push(app);
+          }
+        }
+        result = { saved: true, syncedApps: [], failedApps: remaining };
+      } else {
+        result = await onSave(provider, preview!.token);
+      }
+      // A committed partial result is no longer a pending preview. Its expiry
+      // must not later tell the user that the saved changes were not applied.
+      setPreview(undefined);
       setFailedApps(result.failedApps);
       if (result.failedApps.length === 0) onClose();
     } catch {
       // IPC errors can include configuration values. Show only local, safe guidance.
-      setErrorKey("universalProvider.saveErrorHint");
+      setPreview(undefined);
+      setErrorKey("channelWorkbench.previewAgain");
     } finally {
       submitting.current = false;
       setIsSaving(false);
@@ -179,11 +217,11 @@ export function UniversalProviderFormModal({
     setIsPreviewing(true);
     setErrorKey(null);
     try {
-      const result = await universalProvidersApi.preview(provider);
+      const result = await universalProvidersApi.previewChange(provider);
       if (generation === previewGeneration.current) setPreview(result);
     } catch {
       if (generation === previewGeneration.current) {
-        setErrorKey("universalProvider.previewError");
+        setErrorKey("channelWorkbench.previewAgain");
       }
     } finally {
       setIsPreviewing(false);
@@ -191,7 +229,10 @@ export function UniversalProviderFormModal({
   };
 
   const requestClose = () => {
-    if (!submitting.current) onClose();
+    if (!submitting.current) {
+      previewGeneration.current += 1;
+      onClose();
+    }
   };
 
   const modelInput = (
@@ -228,12 +269,21 @@ export function UniversalProviderFormModal({
       footer={
         <>
           <Button variant="outline" onClick={requestClose} disabled={isSaving}>
-            {t("common.cancel")}
+            {t(failedApps.length ? "channelWorkbench.repair" : "common.cancel")}
           </Button>
+          {preview && !failedApps.length && (
+            <Button
+              variant="outline"
+              disabled={isSaving}
+              onClick={() => setPreview(undefined)}
+            >
+              {t("channelWorkbench.editDraft")}
+            </Button>
+          )}
           <Button
             data-testid="shared-channel-submit"
-            onClick={handleSave}
-            disabled={!valid || isSaving}
+            onClick={preview || failedApps.length ? handleSave : handlePreview}
+            disabled={!valid || isSaving || isPreviewing}
           >
             {isSaving ? (
               <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
@@ -245,13 +295,79 @@ export function UniversalProviderFormModal({
                 ? "universalProvider.saving"
                 : failedApps.length > 0
                   ? "universalProvider.link.resync"
-                  : "universalProvider.saveAndSync",
+                  : preview
+                    ? "channelWorkbench.confirm"
+                    : "channelWorkbench.preview",
             )}
           </Button>
         </>
       }
     >
-      {draft && (
+      {draft && preview && !failedApps.length && (
+        <section
+          className="mx-auto max-w-4xl space-y-5"
+          data-testid="channel-change-preview"
+          aria-label={t("channelWorkbench.preview")}
+        >
+          <h3 className="text-lg font-semibold">
+            {t("channelWorkbench.preview")}
+          </h3>
+          <p className="text-sm text-muted-foreground">
+            {t("channelWorkbench.changeScope")}
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {t("channelWorkbench.previewExpiry", {
+              time: new Date(preview.expiresAt).toLocaleTimeString(),
+            })}
+          </p>
+          {preview.apps.map((item) => (
+            <section key={item.app} className="space-y-3 border-t pt-4">
+              <h4 className="font-semibold">
+                {appDetails[item.app].name} ·{" "}
+                {t(`channelWorkbench.actions.${item.action}`)}
+              </h4>
+              <p className="text-sm">
+                {t(
+                  item.action === "unlink"
+                    ? "channelWorkbench.unlinkImpact"
+                    : item.action === "remove"
+                      ? "channelWorkbench.removeImpact"
+                      : item.current
+                        ? "channelWorkbench.currentImpact"
+                        : "channelWorkbench.storedImpact",
+                )}
+              </p>
+              {item.connectionChanged && (
+                <p className="text-sm">
+                  {t("channelWorkbench.connectionChanged")}
+                </p>
+              )}
+              <p className="text-sm">
+                {t(
+                  item.credentialChanged
+                    ? "channelWorkbench.keyChanged"
+                    : "channelWorkbench.keyUnchanged",
+                )}
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {(["before", "after"] as const).map((side) => (
+                  <div key={side} className="min-w-0">
+                    <p className="mb-2 text-sm font-medium">
+                      {t(`channelWorkbench.${side}`)}
+                    </p>
+                    <pre className="whitespace-pre-wrap break-all rounded-lg bg-muted p-3 text-xs">
+                      {item[side]
+                        ? JSON.stringify(item[side], null, 2)
+                        : t("channelWorkbench.noConfiguration")}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </section>
+      )}
+      {draft && (!preview || failedApps.length > 0) && (
         <fieldset
           disabled={isSaving || failedApps.length > 0}
           className="space-y-6"
@@ -263,7 +379,7 @@ export function UniversalProviderFormModal({
           {errorKey && (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+              className="rounded-lg border border-destructive/40 p-3 text-sm text-red-700 dark:text-red-300"
             >
               {t(errorKey)}
             </p>
@@ -543,34 +659,6 @@ export function UniversalProviderFormModal({
               />
             </div>
           </details>
-          <div className="space-y-3">
-            <Button
-              variant="outline"
-              onClick={handlePreview}
-              disabled={!valid || isPreviewing}
-            >
-              {isPreviewing && (
-                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-              )}
-              {t("universalProvider.configJsonPreview")}
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              {t("universalProvider.configJsonPreviewHint")}
-            </p>
-            {preview &&
-              apps
-                .filter((app) => preview[app])
-                .map((app) => (
-                  <div key={app} className="space-y-2">
-                    <h3 className="text-sm font-medium">
-                      {appDetails[app].name}
-                    </h3>
-                    <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-muted p-3 text-xs">
-                      {JSON.stringify(preview[app]?.settingsConfig, null, 2)}
-                    </pre>
-                  </div>
-                ))}
-          </div>
         </fieldset>
       )}
     </FullScreenPanel>

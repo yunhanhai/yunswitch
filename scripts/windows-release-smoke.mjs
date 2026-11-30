@@ -17,6 +17,7 @@ import { exerciseSharedChannels } from "./windows-shared-channel-smoke.mjs";
 import { exerciseProviderDrafts } from "./windows-provider-draft-smoke.mjs";
 import { exerciseSkills } from "./windows-skills-smoke.mjs";
 import { exerciseLinkedChannels } from "./windows-link-channel-smoke.mjs";
+import { exerciseChannelWorkbench } from "./windows-channel-workbench-smoke.mjs";
 
 const execFileAsync = promisify(execFile);
 const args = Object.fromEntries(
@@ -1181,6 +1182,7 @@ async function verifyUpgrade(previous, current, installedExe, portableExe) {
   await exerciseRequestCompletion(cdp, { check, until, label: "upgraded MSI" });
   await exerciseSharedChannels(cdp, { check, until, label: "upgraded MSI" });
   await exerciseLinkedChannels(cdp, { check, until, label: "upgraded MSI" });
+  await exerciseChannelWorkbench(cdp, { check, until, label: "upgraded MSI" });
   await exerciseProviderDrafts(cdp, { check, until, label: "upgraded MSI" });
   await exerciseSkills(cdp, {
     check,
@@ -1374,6 +1376,7 @@ async function main() {
   await exerciseRequestCompletion(cdp, { check, until, label: "portable" });
   await exerciseSharedChannels(cdp, { check, until, label: "portable" });
   await exerciseLinkedChannels(cdp, { check, until, label: "portable" });
+  await exerciseChannelWorkbench(cdp, { check, until, label: "portable" });
   await exerciseProviderDrafts(cdp, { check, until, label: "portable" });
   await exerciseSkills(cdp, { check, until, label: "portable", powershell });
   await exitApp();
