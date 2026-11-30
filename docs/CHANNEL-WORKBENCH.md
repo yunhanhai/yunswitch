@@ -35,4 +35,28 @@ Claude Code 或 Codex 页面顶部的 **接入工作台** 可选择、添加渠�
 
 ## 验证记录
 
-开发验证中。定向前端、后端回归、独立审查、视觉矩阵和 Windows build-only 验收结果将在交付前按实际结果补齐。源码检查不代替真实便携或升级 MSI 验收。
+本机前端全量 154 文件 / 1199 项通过；随后新增“已提交的部分失败不能被预览超时改写”的回归，相关文件 15 项通过。供应商服务后端 161 项通过，含本轮 10 项工作台测试。TypeScript、Prettier、Rustfmt、严格 Clippy 与 renderer 生产构建通过。前期 App 单文件在默认 10 秒初始化时限未执行，单独 60 秒初始化复验 9 项通过，之后全量默认时限也通过；仓库超时未修改。
+
+独立后端审查发现并修复 Codex 有效凭据位于 TOML 引起的同步误报、通用模型投影与预览不一致、旧读取函数隐式修复设置、并发排序覆盖，以及无效顶层 token 被当成有效客户端凭据。定向复审确认上述问题已解决。预览取消、过期/冲突拒绝、事务回滚、部分写入失败、单端重试、已有高级设置和接管恢复均由合成测试覆盖。
+
+视觉采用真实浏览器运行实际组件和合成 IPC，检查中英文、深浅主题、1100px/460px、长名称、预览及部分失败共 12 个视口。修复窄窗长名挤压后，无横向溢出；独立审查要求的错误文字对比度及“查看状态并修复”入口均复审通过。错误正文浅色约 6.47:1、深色约 9.16:1。首次两张 full-page 截图混入固定面板背景，已用实际视口重新捕获，不用无效截图作为通过依据。
+
+源码 PR 为 [GitHub #36](https://github.com/yunhanhai/yunswitch/pull/36) / [Gitee !28](https://gitee.com/yunhanhai/yunswitch/pulls/28)。最新产品源码 `ad927f67` 的[完整源码 CI 46401930425](https://github.com/yunhanhai/yunswitch/actions/runs/46401930425)全部成功：前端 154 文件 / 1200 项、Windows 3051 单元 + 128 集成（6 项既有忽略）、macOS/Linux 后端及 Windows + WSL2 检查均通过。[干净 Windows 复验 46413468972](https://github.com/yunhanhai/yunswitch/actions/runs/46413468972) **250 项全部通过**，含便携与升级 MSI 新工作台 10 项和既有 240 项回归。包验收沿用公开 `.8` → 新源码 `.9` 的升级基线，既有工作流拒绝同版本公开标签作为升级输入，因此没有声称 `.9` → `.9` 已验收。
+
+早期源码 CI 因新提交到达而取消，WSL2 清理延迟后新任务正常通过；额外手动 CI `46400745900` 在路径检测阶段因既有 workflow_dispatch 未 checkout 而失败，未执行产品测试。本轮不扩大修改无关 CI，最终使用 PR 与 main 的完整检查。公开 `.9` 原附件哈希已回读确认未变；没有发布新版本、替换附件或清理历史 worktree。
+
+首轮 Windows 构建 `46402144594` 成功，但运行验收在共享渠道场景切换 Codex 时超时：新增入口使其在 900px 窗口进入现有“更多应用”，旧脚本只查顶部按钮。修复验收导航按用户实际路径展开菜单，保留原功能断言；真实浏览器 AppSwitcher 的 Codex/Claude 往返检查通过。产品源码未因此改变。
+
+早期尝试复用该包时，现有来源守卫发现 workflow 的 dispatch ref 为 main 而 source_ref 为产品分支，拒绝复验（`46408771333`）。没有放宽来源校验；随后从工作分支 dispatch 新构建，使 run HEAD、构建源码和程序内标识可一致核对。早期失败包仅保留为诊断证据，不作为最终验收产物。
+
+最终构建来源为 `3da6566d72b033ee11b16ad8c3050f465e89bab7`（[构建 46407583641](https://github.com/yunhanhai/yunswitch/actions/runs/46407583641)），其产品文件与 `ad927f67` 相同。验收脚本来源为 `b7eda7d0a01589e6814f1e8043c0f6ad28186528`，[最终源码 CI 46413475530](https://github.com/yunhanhai/yunswitch/actions/runs/46413475530)全部通过。前一复验 `46412464803` 已通过新工作台四项行为检查，但截图步骤选到页面切换动画中的旧标题而失败；只修正脚本等待实际工作台容器，再用原包完整复验成功。
+
+本机已下载回读最终 evidence 和 release-assets，核对两个 artifact digest、MSI/ZIP sidecar、实际运行 EXE 与 ZIP 内 EXE、内置构建来源、随包第三方通知与许可一致；便携和升级 MSI 的实际工作台与预览截图已查看。包内源码标识按实际构建为 `3da6566d`，不会改写为后续文档或集成提交。
+
+| 产物 | SHA256 |
+| --- | --- |
+| YunSwitch-v3.20.1-yunswitch.9-Windows.msi | `dbdce6ba3134f562d6cbb112316020d22a39aaf5ddd43293c07b0b16bbedd3d1` |
+| YunSwitch-v3.20.1-yunswitch.9-Windows-Portable.zip | `1e1590d823a4533ee5baccd5ee8b844a6d44af7a46657e475c2f0b6e25f0e02f` |
+| 运行 EXE | `be6ed00431983df66c99085cd3d212fe098a642e7ccba41c5743dad0423cd6ae` |
+
+本轮仅 build-only。真实付费供应商、生成/流式/工具/长会话兼容、客户端是否实际加载、非 Windows 平台安装，以及公开 `.9` → 同版本新源码 MSI 升级均未验证；不以源码测试或保存成功扩大这些结论。
