@@ -230,8 +230,13 @@ export const universalProvidersApi = {
   async previewGeneration(
     id: string,
     appType: string,
+    mode?: "stream",
   ): Promise<GenerationPlan> {
-    return invoke("preview_channel_generation", { id, appType });
+    return invoke("preview_channel_generation", {
+      id,
+      appType,
+      ...(mode ? { mode } : {}),
+    });
   },
   async runGeneration(id: string): Promise<VerificationResult> {
     return invoke("run_channel_generation", { id });

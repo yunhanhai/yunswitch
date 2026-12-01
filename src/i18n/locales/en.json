@@ -3841,6 +3841,25 @@
       "configurationChanged": "Settings changed before sending"
     },
     "trafficUnknown": "Actual client traffic: unknown",
-    "route": "Uses only an outbound proxy explicitly set in the app. Otherwise connects directly, without inheriting a system proxy."
+    "route": "Uses only an outbound proxy explicitly set in the app. Otherwise connects directly, without inheriting a system proxy.",
+    "runningConfigurationChanged": "Settings changed. The old check is still finishing; first text and terminal for the current settings remain unknown.",
+    "streamTitle": "Codex upstream streaming check",
+    "prepareStream": "Check streaming…",
+    "streamDialogTitle": "Check {{app}} upstream streaming text",
+    "streamScope": "Checks only native Responses streaming text directly from YunSwitch with saved connection/model and fixed parameters. Client loading, proxy routing, tools, long sessions, protocol conversion and other advanced options remain unverified.",
+    "streamLimits": "Native Responses streaming text, up to {{tokens}} output tokens and {{seconds}} seconds total. One request, no automatic retry or channel switching. First text or HTTP 200 alone does not establish completion.",
+    "firstText": "First text",
+    "terminal": "Protocol terminal",
+    "notObserved": "Not observed",
+    "firstTextTime": "Observed ({{ms}} ms)",
+    "waitingText": "Waiting for first text. Generated content is not displayed or retained.",
+    "observedTextWaiting": "First text observed at {{ms}} ms. Waiting for the protocol terminal; completion is not confirmed yet.",
+    "terminals": {
+      "unknown": "Not observed",
+      "completed": "Responses completed observed",
+      "failed": "Responses failed observed",
+      "incomplete": "Responses incomplete observed",
+      "error": "In-stream error observed"
+    }
   }
 }

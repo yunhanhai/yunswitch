@@ -53,6 +53,7 @@ pub struct ChannelAppStatus {
     // validity from provider ID, health, model-list success or an old request.
     evidence: &'static str,
     generation: super::VerificationEvidence,
+    stream_generation: super::VerificationEvidence,
 }
 
 fn safe_error() -> AppError {
@@ -451,6 +452,11 @@ impl ProviderService {
                 takeover,
                 evidence: "unknown",
                 generation: super::channel_verification::evidence(state, &channel.id, app.as_str()),
+                stream_generation: super::channel_verification::stream_evidence(
+                    state,
+                    &channel.id,
+                    app.as_str(),
+                ),
             });
         }
         Ok(ChannelStatus {
