@@ -30,4 +30,24 @@
 
 ## 验证记录
 
-开发中。默认使用合成配置、虚构密钥及回环上游。源码、视觉、真实 Windows 便携与升级 MSI 验收分别记录；不调用个人付费渠道，不替换公开 `.9` 发布附件。
+产品与包验收源码 `842d33df2984503d7eae7889acf5baa4bc90f141`，后续 `d304a0b1` 仅修正新增前端测试的查询选项。双端审查为 [GitHub #37](https://github.com/yunhanhai/yunswitch/pull/37) / [Gitee !29](https://gitee.com/yunhanhai/yunswitch/pulls/29)。[完整源码 CI 46630763965](https://github.com/yunhanhai/yunswitch/actions/runs/46630763965)全部成功：前端 155 文件 / 1206 项，Windows 3061 单元 + 128 集成（6 项既有忽略），macOS/Linux 后端及 Windows + WSL2 均通过。
+
+本机供应商服务 171 项通过，含本轮 10 项回环专项；严格 Clippy、TypeScript、Prettier、Rustfmt 和 renderer 生产构建通过。前端相关组件及四语 36 项通过。全量本机运行 1196 项通过，App 初始化 9 项未执行及一个 Pi 表单测试超时；App/Pi 单独复验 55 项通过，仓库默认超时未修改，不把首次全量记为通过。首轮远端前端类型检查发现新增测试用了不支持的 `exact` 查询选项，已单独修正，产品文件未变。
+
+独立后端审查发现并修复自身监听端口导致检查绕回本地路由、SQLite Backup 整库替换绕过修订号、Codex 多输出项显式状态互相矛盾时误判成功，均补针对性回归；定向复审通过。确认消费、取消、一次发送、重定向拒绝、限流不重发、脱敏分类、过期/配置变化及有限保留由合成回环覆盖。
+
+最终独立交付复核未发现新的阻塞，另外执行生成验证界面 6 项通过。首次单独运行只设 CLI `maxWorkers` 与既有 `minWorkers` 冲突，未执行测试；指定匹配的单 worker 后通过，未修改仓库配置。
+
+视觉运行实际组件与合成 IPC，覆盖中英文、深浅色、1100px/460px 的确认与结果共八个视口，无横向溢出，独立复审通过；另完成中文窄窗深色的过期、取消及鉴权失败三种结果独立复核。首轮结果截图使用了 Vite 缓存的旧合成夹具，重启服务后按“Claude 无结果 / Codex 只有自身结果”断言重拍。补图初版硬编码 HTTP 200 与取消、鉴权分类不一致，按实际后端约束改为取消无 HTTP 状态、鉴权 HTTP 401 并加断言重拍；产品代码未因此改变，旧图不作为通过证据。
+
+[干净 Windows 构建及包验收 46629669330](https://github.com/yunhanhai/yunswitch/actions/runs/46629669330)成功，**260 项全部通过**：既有 250 项及便携/升级 MSI 新增 10 项。实际原生 Claude/Codex 单次请求、预览取消零发送、配置变更失效、重定向与限流不重发、运行中取消，以及真实 WebView 确认/结果界面均使用虚构密钥和回环上游。沿用公开 `.8` → 新源码 `.9` MSI 升级基线，未验证公开 `.9` → 同版本新源码升级。
+
+本机回读三个 artifact digest、MSI/ZIP 与 sidecar、运行 EXE 与 ZIP 内 EXE、便携/升级 MSI 内置构建来源及四份第三方许可原文均一致。便携和升级后程序的四张实际确认/结果截图已查看。证据与产物集中在 `.git/channel-generation/accepted`，校验清单为 `.git/channel-generation/verified-assets.json`；本机只读取包内容，没有安装运行个人环境中的客户端。源码 CI 与包验收分别报告。
+
+| 产物                                               | SHA256                                                             |
+| -------------------------------------------------- | ------------------------------------------------------------------ |
+| YunSwitch-v3.20.1-yunswitch.9-Windows.msi          | `bbd5baf501eb92b29e7e64ea3e6d448eabd5e6a8acbe33f6d2601678fee2da35` |
+| YunSwitch-v3.20.1-yunswitch.9-Windows-Portable.zip | `932e4721b3cf7b368a486c0e01a8f49cf4580d9789dbbbfd91314803d942a1ba` |
+| 运行 EXE                                           | `8c280f96c004aae4c1ff64da94021fa145b23bc87b7c068c04a93ac6895aeefb` |
+
+默认使用合成配置、虚构密钥及回环上游；不读取个人客户端密钥、历史或真实技能，不调用付费 API，不替换公开 `.9` 发布附件。原生 API 的真实供应商、客户端版本、流式/工具/长会话和高级生成选项仍未验证。
