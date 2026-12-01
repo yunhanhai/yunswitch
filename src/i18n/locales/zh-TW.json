@@ -3797,5 +3797,50 @@
     "unlinkImpact": "保留原客戶端設定與路由引用，僅解除共用關係。",
     "removeImpact": "刪除渠道產生的項目。使用中或被路由引用時會拒絕刪除。",
     "repair": "查看狀態並修復"
+  },
+  "channelGeneration": {
+    "evidenceTitle": "上游生成驗證",
+    "prepare": "驗證生成…",
+    "title": "驗證 {{app}} 的上游生成",
+    "unknown": "未知：尚無目前設定的驗證結果",
+    "running": "驗證中，僅傳送一次請求…",
+    "cancelling": "正在取消本機等待…",
+    "cancel": "取消等待",
+    "send": "確認傳送一次",
+    "target": "目標服務",
+    "model": "模型",
+    "protocol": "協定",
+    "content": "將傳送的固定測試文字",
+    "limits": "非串流文字生成，最多 {{tokens}} 個輸出 token，最長 {{seconds}} 秒；不自動重試或切換渠道。",
+    "cost": "使用已儲存 API 金鑰傳送一次生成請求，供應商可能收費。輸出上限不保證費用。",
+    "privacy": "不讀取客戶端會話或個人檔案，不傳送工具與歷史；測試文字與回應正文不寫入紀錄。取消等待不能保證上游停止或免除費用。",
+    "scope": "僅驗證 YunSwitch 使用已儲存連接與模型、固定測試參數直連上游的非串流文字生成；客戶端載入、代理路由、串流、工具、長會話與其他進階生成選項均未驗證。",
+    "unsupported": "此設定暫不支援本輪驗證。僅支援已儲存 API Key 的原生 Claude Messages / Codex Responses，請先檢查模型與協定。",
+    "previewError": "無法準備驗證。設定可能不支援、忙碌或已變更，請檢查後重新開啟。尚未傳送請求。",
+    "runError": "確認已失效或驗證未完成。請查看最新狀態再準備；不可假定請求未到達上游。",
+    "cancelError": "無法取消本機等待。請繼續等候結果，不會自動重新傳送。",
+    "expired": "確認已過期，請取消並重新準備。",
+    "states": {
+      "current": "目前設定的近期結果",
+      "stale": "舊設定結果，目前未知",
+      "unknown": "未知",
+      "running": "驗證中"
+    },
+    "outcomes": {
+      "succeeded": "文字生成完成",
+      "cancelled": "已取消本機等待",
+      "timeout": "等待逾時",
+      "transport": "連接或傳輸失敗",
+      "authentication": "驗證遭拒",
+      "rateLimited": "請求受限",
+      "httpError": "上游 HTTP 錯誤",
+      "redirect": "未跟隨重新導向",
+      "tooLarge": "回應超過檢查上限",
+      "unconfirmed": "無法確認文字生成完成",
+      "upstreamError": "上游結構化錯誤",
+      "configurationChanged": "傳送前設定已變更"
+    },
+    "trafficUnknown": "客戶端真實請求：未知",
+    "route": "僅使用應用程式內明確設定的出站代理，未設定時直接連接，不繼承系統代理。"
   }
 }

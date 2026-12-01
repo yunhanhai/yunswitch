@@ -52,6 +52,7 @@ pub struct ChannelAppStatus {
     // Diagnostics do not contain a configuration revision. Never infer current
     // validity from provider ID, health, model-list success or an old request.
     evidence: &'static str,
+    generation: super::VerificationEvidence,
 }
 
 fn safe_error() -> AppError {
@@ -449,6 +450,7 @@ impl ProviderService {
                 sync,
                 takeover,
                 evidence: "unknown",
+                generation: super::channel_verification::evidence(state, &channel.id, app.as_str()),
             });
         }
         Ok(ChannelStatus {

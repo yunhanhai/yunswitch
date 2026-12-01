@@ -1,5 +1,7 @@
 # 项目来源、版本与维护计划
 
+当前开发阶段为[用户显式发起的最小上游生成验证](CHANNEL-GENERATION-VERIFICATION.md)，建立有范围、时间和配置绑定的结果；与既有[接入工作台](CHANNEL-WORKBENCH.md)连续使用。源码、真实包与公开发布状态分别记录。
+
 ## 项目定位
 
 **YunSwitch** 是由 [yunhanhai](https://gitee.com/yunhanhai) 独立维护的开源二次开发项目。在 CC Switch 的配置管理与本地代理基础上，重点改善多供应商路由、模型别名、供应商配置转换和请求韧性。

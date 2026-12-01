@@ -7,6 +7,8 @@ import type {
   SharedChannelApp,
   ChannelChangePreview,
   ChannelStatus,
+  GenerationPlan,
+  VerificationResult,
   SharedChannelSaveResult,
   SharedChannelLinkCandidates,
   SharedChannelLinkRequest,
@@ -225,6 +227,18 @@ export const providersApi = {
 // ============================================================================
 
 export const universalProvidersApi = {
+  async previewGeneration(
+    id: string,
+    appType: string,
+  ): Promise<GenerationPlan> {
+    return invoke("preview_channel_generation", { id, appType });
+  },
+  async runGeneration(id: string): Promise<VerificationResult> {
+    return invoke("run_channel_generation", { id });
+  },
+  async cancelGeneration(id: string): Promise<void> {
+    return invoke("cancel_channel_generation", { id });
+  },
   async previewChange(
     provider: UniversalProvider,
   ): Promise<ChannelChangePreview> {

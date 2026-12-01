@@ -622,7 +622,39 @@ export interface ChannelStatus {
     sync: "notCurrent" | "matched" | "restoreReady" | "drifted" | "unknown";
     takeover: boolean | null;
     evidence: "unknown";
+    generation?: VerificationEvidence;
   }[];
+}
+
+export interface GenerationPlan {
+  id: string;
+  app: "claude" | "codex";
+  protocol: "anthropic" | "openai_responses";
+  model: string;
+  origin: string;
+  prompt: string;
+  maxOutputTokens: number;
+  timeoutSeconds: number;
+  expiresAt: number;
+}
+
+export interface VerificationResult {
+  id: string;
+  app: string;
+  protocol: string;
+  model: string;
+  startedAt: number;
+  finishedAt: number;
+  elapsedMs: number;
+  outcome: string;
+  httpStatus: number | null;
+}
+
+export interface VerificationEvidence {
+  state: "unknown" | "running" | "current" | "stale";
+  available: boolean;
+  reason: string | null;
+  result: VerificationResult | null;
 }
 
 export interface UniversalProviderConnections {
