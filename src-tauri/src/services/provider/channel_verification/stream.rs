@@ -117,7 +117,19 @@ impl ResponsesCheck {
                                 .get(usize::try_from(index).ok()?)
                         })
                         .is_some_and(|item| {
-                            item["id"].as_str() == Some(id) && item["type"] == "message"
+                            item["id"].as_str() == Some(id)
+                                && item["type"] == "message"
+                                && item["role"] == "assistant"
+                                && (item.get("status").is_none() || item["status"] == "completed")
+                                && item["content"].as_array().is_some_and(|parts| {
+                                    !parts.is_empty()
+                                        && parts.iter().all(|part| {
+                                            part["type"] == "output_text"
+                                                && part["text"]
+                                                    .as_str()
+                                                    .is_some_and(|text| !text.trim().is_empty())
+                                        })
+                                })
                         })
                 });
                 return Some(
@@ -375,5 +387,23 @@ mod tests {
                 Some("unconfirmed")
             );
         }
+    }
+
+    #[test]
+    fn stream_other_text_cannot_complete_an_empty_correlated_item() {
+        let mut check = ResponsesCheck::default();
+        let progress = Mutex::new(StreamObservation::default());
+        start(&mut check, &progress);
+        assert!(check.event(&event(delta()), &progress, 3).is_none());
+        let mut end = terminal();
+        let mut other = end["response"]["output"][0].clone();
+        other["id"] = "another-complete-item".into();
+        end["response"]["output"][0]["content"] = serde_json::json!([]);
+        end["response"]["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(other);
+        assert_eq!(check.event(&event(end), &progress, 4), Some("unconfirmed"));
+        assert_eq!(progress.lock().unwrap().terminal, Some("completed"));
     }
 }
