@@ -292,7 +292,10 @@ fn target(state: &AppState, id: &str, app: &str) -> Result<Target, AppError> {
 }
 
 fn prune(records: &mut Records) {
-    let now = Instant::now();
+    prune_at(records, Instant::now());
+}
+
+fn prune_at(records: &mut Records, now: Instant) {
     records.prepared.retain(|_, record| record.expires > now);
     while records.finished.front().is_some_and(|r| {
         now.duration_since(r.completed) > EVIDENCE_TTL || records.finished.len() > MAX_RECORDS
@@ -1018,13 +1021,14 @@ mod tests {
     #[test]
     fn generation_registry_has_bounded_memory_and_expiry() {
         let mut records = Records::default();
+        let now = Instant::now();
         for n in 0..MAX_RECORDS + 10 {
             records.finished.push_back(Finished {
                 channel_id: format!("channel-{n}"),
                 app: "claude".into(),
                 fingerprint: "keyed-digest".into(),
                 valid: true,
-                completed: Instant::now(),
+                completed: now,
                 result: VerificationResult {
                     id: n.to_string(),
                     app: "claude".into(),
@@ -1038,12 +1042,11 @@ mod tests {
                 },
             });
         }
-        prune(&mut records);
+        prune_at(&mut records, now);
         assert_eq!(records.finished.len(), MAX_RECORDS);
-        for record in &mut records.finished {
-            record.completed = Instant::now() - EVIDENCE_TTL - Duration::from_secs(1);
-        }
-        prune(&mut records);
+        prune_at(&mut records, now + EVIDENCE_TTL);
+        assert_eq!(records.finished.len(), MAX_RECORDS);
+        prune_at(&mut records, now + EVIDENCE_TTL + Duration::from_secs(1));
         assert!(records.finished.is_empty());
     }
 
