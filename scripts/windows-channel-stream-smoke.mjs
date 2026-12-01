@@ -239,9 +239,16 @@ export async function exerciseChannelStream(cdp, { check, until, label }) {
         ),
       "UI first text awaits terminal",
     );
-    await cdp.screenshot(`${label.replaceAll(" ", "-")}-stream-running.png`);
     await cdp.evaluate(
-      `(() => {const b=[...document.querySelectorAll('[role=dialog] button')].find(e=>e.textContent==='Cancel waiting');if(!b)throw Error('cancel unavailable');b.click();})()`,
+      `document.querySelector('[role=dialog] [role=status]:last-child')?.scrollIntoView({block:'nearest'})`,
+    );
+    await cdp.screenshot(`${label.replaceAll(" ", "-")}-stream-running.png`);
+    await until(
+      () =>
+        cdp.evaluate(
+          `(() => {const b=[...document.querySelectorAll('[role=dialog] button')].find(e=>e.textContent.trim()==='Cancel wait');if(!b||b.disabled)return false;b.click();return true;})()`,
+        ),
+      "cancel the actual visible stream wait",
     );
     await until(
       async () =>
