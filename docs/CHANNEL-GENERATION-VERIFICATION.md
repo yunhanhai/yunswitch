@@ -51,3 +51,21 @@
 | 运行 EXE                                           | `8c280f96c004aae4c1ff64da94021fa145b23bc87b7c068c04a93ac6895aeefb` |
 
 默认使用合成配置、虚构密钥及回环上游；不读取个人客户端密钥、历史或真实技能，不调用付费 API，不替换公开 `.9` 发布附件。原生 API 的真实供应商、客户端版本、流式/工具/长会话和高级生成选项仍未验证。
+
+## 主分支保留期测试修正
+
+首轮集成 `278488a9` 的主分支 CI `46639930383` 在 Windows 发现新增保留期测试用 `Instant::now() - 15 分钟` 构造旧记录会在新启动的 runner 下溢，其余 3060 项单元通过，其他平台均成功。此前源码 CI 和 260 项实际包验收通过的历史结果保留，不将此次主分支失败冒称通过。
+
+修正 `98e537151fccc5b3b987d7240d601201c0e93059` 将清理逻辑接收的观察时刻单独传入；生产入口仍传 `Instant::now()`，测试固定起点并向前推进到保留期边界和边界之后，继续完整验证容量与失效，不跳过测试、不增加睡眠或放宽期限。独立复审通过。
+
+[修正源码 CI 46642514753](https://github.com/yunhanhai/yunswitch/actions/runs/46642514753)全部成功，Windows 3061 单元 + 128 集成（6 项既有忽略），macOS/Linux 与 WSL2 均通过；界面未改，前端任务按路径跳过，仍以前述 1206 项全量为证据。本机最终生成专项 10 项、Rustfmt 与仓库 CI 同范围的严格 Clippy 通过。额外尝试 `--all-targets` 的严格 Clippy 在 `routing_groups`、`deeplink/parser` 及 `proxy/sse` 的既有测试代码出现四项告警；未顺带修改无关代码，不将这个额外范围记为通过。
+
+修正的双端审查为 [GitHub #38](https://github.com/yunhanhai/yunswitch/pull/38) / [Gitee !30](https://gitee.com/yunhanhai/yunswitch/pulls/30)。从修复分支同一提交全新构建的 [Windows 包验收 46642513979](https://github.com/yunhanhai/yunswitch/actions/runs/46642513979)成功，便携及公开 `.8` → 新源码 `.9` 升级 MSI 的 **260 项全部通过**；新产物与回读清单另列，旧构建哈希仅作上述历史来源。
+
+最终包与证据在 `.git/channel-generation/expiry-accepted`，清单为 `.git/channel-generation/expiry-verified-assets.json`。三个 artifact digest、MSI/ZIP 与 sidecar、运行 EXE/ZIP 内 EXE、许可原文及两种程序内 `98e53715` 构建来源均核对一致；四张最终实际确认/结果截图已回读，仍明确分开旧结果、当前最小生成及未知的真实客户端请求。
+
+| 最终产物                                           | SHA256                                                             |
+| -------------------------------------------------- | ------------------------------------------------------------------ |
+| YunSwitch-v3.20.1-yunswitch.9-Windows.msi          | `a5e19185ade3e4b380dfbfded39dd374fc96cda9d60143ffa670425830a72050` |
+| YunSwitch-v3.20.1-yunswitch.9-Windows-Portable.zip | `7ac9e9a851e40dbdcab49175e1dff3e22144df4bd2d2c214c13740a639509818` |
+| 运行 EXE                                           | `22f969f5d5bd40dc9ce71a59d430b8fd616377a17dec2a61eeb593029e75a249` |
