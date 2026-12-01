@@ -3797,5 +3797,50 @@
     "unlinkImpact": "保留原客户端配置及其路由引用，只解除共同维护关系。",
     "removeImpact": "删除由渠道生成的条目。当前使用或被路由引用时会拒绝删除。",
     "repair": "查看状态并修复"
+  },
+  "channelGeneration": {
+    "evidenceTitle": "上游生成验证",
+    "prepare": "验证生成…",
+    "title": "验证 {{app}} 的上游生成",
+    "unknown": "未知：尚无当前配置的验证结果",
+    "running": "验证中，仅发送一次请求…",
+    "cancelling": "正在取消本地等待…",
+    "cancel": "取消等待",
+    "send": "确认发送一次",
+    "target": "目标服务",
+    "model": "模型",
+    "protocol": "协议",
+    "content": "将发送的固定测试文本",
+    "limits": "非流式文本生成，最多 {{tokens}} 个输出 token，最长 {{seconds}} 秒；不自动重试或切换渠道。",
+    "cost": "将使用已保存的 API 密钥发送一次生成请求，供应商可能计费。输出上限不是费用保证。",
+    "privacy": "不读取客户端会话或个人文件，不发送工具或历史；测试文本和响应正文不写入记录。取消等待不能保证上游停止或免除费用。",
+    "scope": "只验证 YunSwitch 使用已保存连接和模型、固定测试参数直连上游的非流式文本生成；客户端加载、代理路由、流式、工具、长会话及其他高级生成选项均未验证。",
+    "unsupported": "此配置暂不支持本轮验证。仅支持已保存 API Key 的原生 Claude Messages / Codex Responses；请先检查客户端模型与协议。",
+    "previewError": "无法准备验证。配置可能不支持、正在验证或已变化；检查配置后重新打开。尚未发送请求。",
+    "runError": "确认已失效或验证未完成。请查看最新状态，再重新准备；不要假定请求未到达上游。",
+    "cancelError": "未能取消本地等待。请继续等待结果；不会自动再发请求。",
+    "expired": "确认已过期，请取消并重新准备。",
+    "states": {
+      "current": "当前配置的近期结果",
+      "stale": "旧配置结果，当前未知",
+      "unknown": "未知",
+      "running": "验证中"
+    },
+    "outcomes": {
+      "succeeded": "文本生成完成",
+      "cancelled": "已取消本地等待",
+      "timeout": "等待超时",
+      "transport": "连接或传输失败",
+      "authentication": "鉴权被拒绝",
+      "rateLimited": "请求受限",
+      "httpError": "上游返回 HTTP 错误",
+      "redirect": "重定向未跟随",
+      "tooLarge": "响应超过检查上限",
+      "unconfirmed": "未能确认文本生成完成",
+      "upstreamError": "上游返回结构化错误",
+      "configurationChanged": "发送前配置已变化"
+    },
+    "trafficUnknown": "客户端真实请求：未知",
+    "route": "验证仅使用应用内明确设置的出站代理；未设置时直接连接，不继承系统代理。"
   }
 }

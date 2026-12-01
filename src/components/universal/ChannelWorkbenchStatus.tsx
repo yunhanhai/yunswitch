@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { universalProvidersApi } from "@/lib/api";
+import { ChannelGenerationCheck } from "./ChannelGenerationCheck";
 import type {
   ChannelStatus,
   SharedChannelApp,
@@ -14,11 +15,13 @@ export function ChannelWorkbenchStatus({
   onClient,
   onDiagnostics,
   onRouting,
+  onBusyChange,
 }: {
   provider: UniversalProvider;
   onClient?: (app: SharedChannelApp, id: string) => void;
   onDiagnostics: (app: SharedChannelApp, running: boolean) => void;
   onRouting?: (app: SharedChannelApp) => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [status, setStatus] = useState<ChannelStatus>();
@@ -26,6 +29,14 @@ export function ChannelWorkbenchStatus({
   const [failed, setFailed] = useState<SharedChannelApp[]>([]);
   const [busy, setBusy] = useState(false);
   const [target, setTarget] = useState<SharedChannelApp>();
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const handleBusy = useCallback(
+    (active: boolean) => {
+      setVerificationBusy(active);
+      onBusyChange?.(active);
+    },
+    [onBusyChange],
+  );
   const generation = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++generation.current;
@@ -138,7 +149,7 @@ export function ChannelWorkbenchStatus({
                             : "channelWorkbench.direct",
                       ),
                     ],
-                    ["evidence", t("channelWorkbench.evidenceUnknown")],
+                    ["evidence", t("channelGeneration.trafficUnknown")],
                   ].map(([label, value]) => (
                     <div
                       key={label}
@@ -151,6 +162,16 @@ export function ChannelWorkbenchStatus({
                     </div>
                   ))}
                 </dl>
+                {(item.app === "claude" || item.app === "codex") && (
+                  <ChannelGenerationCheck
+                    channelId={provider.id}
+                    app={item.app}
+                    evidence={item.generation}
+                    disabled={busy || verificationBusy}
+                    onRefresh={refresh}
+                    onBusyChange={handleBusy}
+                  />
+                )}
                 {(failed.includes(item.app) || item.sync === "drifted") && (
                   <p
                     role="alert"

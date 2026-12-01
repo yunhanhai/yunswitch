@@ -969,6 +969,38 @@ pub async fn get_channel_status(
 }
 
 #[tauri::command]
+pub async fn preview_channel_generation(
+    app: AppHandle,
+    id: String,
+    app_type: String,
+) -> Result<crate::services::provider::GenerationPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        ProviderService::preview_channel_generation(state.inner(), &id, &app_type)
+            .map_err(|_| "channel_verification.preview_failed".to_string())
+    })
+    .await
+    .map_err(|_| "channel_verification.preview_failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn run_channel_generation(
+    app: AppHandle,
+    id: String,
+) -> Result<crate::services::provider::VerificationResult, String> {
+    let state = app.state::<AppState>().inner().clone();
+    ProviderService::run_channel_generation(&state, &id)
+        .await
+        .map_err(|_| "channel_verification.run_failed".to_string())
+}
+
+#[tauri::command]
+pub fn cancel_channel_generation(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    ProviderService::cancel_channel_generation(state.inner(), &id)
+        .map_err(|_| "channel_verification.cancel_failed".to_string())
+}
+
+#[tauri::command]
 pub async fn retry_channel_client(
     app: AppHandle,
     id: String,

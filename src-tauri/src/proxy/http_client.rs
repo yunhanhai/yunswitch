@@ -218,6 +218,17 @@ pub fn is_proxy_enabled() -> bool {
 
 /// 构建 HTTP 客户端
 fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
+    build_client_with_policy(proxy_url, false)
+}
+
+/// User-confirmed generation checks must never follow a redirect or retry an
+/// HTTP request. Use fresh HTTP/1 connections so a stale pooled connection or
+/// HTTP/2 stream retry cannot silently duplicate the paid test request.
+pub(crate) fn single_send_client(proxy_url: Option<&str>) -> Result<Client, String> {
+    build_client_with_policy(proxy_url, true)
+}
+
+fn build_client_with_policy(proxy_url: Option<&str>, single_send: bool) -> Result<Client, String> {
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(30))
@@ -229,6 +240,15 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
         .no_brotli()
         .no_deflate()
         .no_zstd();
+
+    if single_send {
+        builder = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .pool_max_idle_per_host(0);
+    }
 
     // 有代理地址则使用代理，否则跟随系统代理
     if let Some(url) = proxy_url {
@@ -250,15 +270,20 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
         builder = builder.proxy(proxy);
         log::debug!("[GlobalProxy] Proxy configured: {}", mask_url(url));
     } else {
-        // 未设置全局代理时，让 reqwest 自动检测系统代理（环境变量）
-        // 若系统代理指向本机，禁用系统代理避免自环
-        if system_proxy_points_to_loopback() {
+        if single_send {
+            // Consent binds only the application's explicit outbound proxy.
             builder = builder.no_proxy();
-            log::warn!(
-                "[GlobalProxy] System proxy points to localhost, bypassing to avoid recursion"
-            );
         } else {
-            log::debug!("[GlobalProxy] Following system proxy (no explicit proxy configured)");
+            // 未设置全局代理时，让 reqwest 自动检测系统代理（环境变量）
+            // 若系统代理指向本机，禁用系统代理避免自环
+            if system_proxy_points_to_loopback() {
+                builder = builder.no_proxy();
+                log::warn!(
+                    "[GlobalProxy] System proxy points to localhost, bypassing to avoid recursion"
+                );
+            } else {
+                log::debug!("[GlobalProxy] Following system proxy (no explicit proxy configured)");
+            }
         }
     }
 

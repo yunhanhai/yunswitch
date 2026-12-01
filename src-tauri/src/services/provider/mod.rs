@@ -2,6 +2,7 @@
 //!
 //! Handles provider CRUD operations, switching, and configuration management.
 
+mod channel_verification;
 mod channel_workbench;
 mod endpoints;
 mod gemini_auth;
@@ -107,6 +108,9 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 /// Provider business logic service
 pub struct ProviderService;
 
+pub use channel_verification::{
+    ChannelVerificationStore, GenerationPlan, VerificationEvidence, VerificationResult,
+};
 pub use channel_workbench::{ChannelChangePreview, ChannelStatus};
 pub use linking::{
     SharedChannelLinkCandidates, SharedChannelLinkPreview, SharedChannelLinkRequest,

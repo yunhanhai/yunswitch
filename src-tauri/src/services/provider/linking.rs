@@ -359,6 +359,10 @@ fn connection(provider: &Provider, app: &AppType) -> Result<Connection, ()> {
     }
 }
 
+pub(super) fn has_unambiguous_saved_connection(provider: &Provider, app: &AppType) -> bool {
+    connection(provider, app).is_ok()
+}
+
 fn reason(
     state: &AppState,
     provider: &Provider,

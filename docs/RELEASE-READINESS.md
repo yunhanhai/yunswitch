@@ -2,7 +2,7 @@
 
 `3.20.1-yunswitch.9` Windows x64 已在两端公开，见[`.9` 发布记录](releases/3.20.1-yunswitch.9.md)。之前版本保留各自发布和验收记录，两端默认分支为 `main`。
 
-后续[接入工作台](CHANNEL-WORKBENCH.md)采用 build-only 构建及既有公开 `.8` → 新源码 `.9` MSI 升级验收；不建立公开新版本、移动标签或替换 `.9` 附件。源码检查与包验收结果在功能文档分别记录。
+后续[接入工作台](CHANNEL-WORKBENCH.md)及[显式最小生成验证](CHANNEL-GENERATION-VERIFICATION.md)采用 build-only 构建及既有公开 `.8` → 新源码 `.9` MSI 升级验收；不建立公开新版本、移动标签或替换 `.9` 附件。源码检查与包验收结果在功能文档分别记录。
 
 ## `.9` 已完成验收与发布
 

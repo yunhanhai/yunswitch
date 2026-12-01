@@ -44,6 +44,7 @@ export function UniversalProviderPanel({
   const [editingProvider, setEditingProvider] =
     useState<UniversalProvider | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [verificationBusy, setVerificationBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [diagnostic, setDiagnostic] = useState<{
@@ -74,9 +75,11 @@ export function UniversalProviderPanel({
   }, [loadProviders]);
 
   useEffect(() => {
-    onFormOpenChange?.(isFormOpen || isLinkOpen || !!diagnostic);
+    onFormOpenChange?.(
+      isFormOpen || isLinkOpen || !!diagnostic || verificationBusy,
+    );
     return () => onFormOpenChange?.(false);
-  }, [isFormOpen, isLinkOpen, diagnostic, onFormOpenChange]);
+  }, [isFormOpen, isLinkOpen, diagnostic, verificationBusy, onFormOpenChange]);
 
   useEffect(() => {
     if (!initialEditId || loading) return;
@@ -199,7 +202,7 @@ export function UniversalProviderPanel({
             <div key={provider.id} className="rounded-xl border bg-card p-4">
               <UniversalProviderCard
                 provider={provider}
-                busy={busyId !== null}
+                busy={busyId !== null || verificationBusy}
                 onEdit={(selected) => {
                   setEditingProvider(selected);
                   setIsFormOpen(true);
@@ -215,6 +218,7 @@ export function UniversalProviderPanel({
               {selectedId === provider.id && (
                 <ChannelWorkbenchStatus
                   provider={provider}
+                  onBusyChange={setVerificationBusy}
                   onClient={onClient}
                   onRouting={onRouting}
                   onDiagnostics={(app, running) =>
