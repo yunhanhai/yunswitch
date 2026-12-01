@@ -86,7 +86,7 @@ describe("explicit channel generation check", () => {
     expect(screen.getByText(plan().prompt)).toBeInTheDocument();
     expect(screen.getByText(zh.channelGeneration.cost)).toBeInTheDocument();
     expect(screen.getByText(zh.channelGeneration.privacy)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
     await waitFor(() =>
       expect(universalProvidersApi.cancelGeneration).toHaveBeenCalledWith(
         plan().id,
@@ -110,7 +110,6 @@ describe("explicit channel generation check", () => {
     fireEvent.click(
       screen.getByRole("button", {
         name: zh.channelGeneration.cancel,
-        exact: true,
       }),
     );
     await waitFor(() =>
@@ -171,7 +170,7 @@ describe("explicit channel generation check", () => {
     );
     const { rerender, props } = start();
     fireEvent.click(screen.getByTestId("generation-prepare-codex"));
-    fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
     await act(async () => finish(plan()));
     expect(universalProvidersApi.cancelGeneration).toHaveBeenCalledWith(
       plan().id,
