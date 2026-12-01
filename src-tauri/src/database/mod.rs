@@ -53,7 +53,10 @@ use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use rusqlite::{hooks::Action, Connection};
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 
 // DAO 方法通过 impl Database 提供，无需额外导出
 
@@ -85,12 +88,16 @@ pub(crate) use lock_conn;
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
+    verification_revision: Arc<AtomicU64>,
 }
 
-fn register_db_change_hook(conn: &Connection) {
+fn register_db_change_hook(conn: &Connection, revision: Arc<AtomicU64>) {
     conn.update_hook(Some(
-        |action: Action, _database: &str, table: &str, _row_id: i64| match action {
+        move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
+                if matches!(table, "providers" | "settings") {
+                    revision.fetch_add(1, Ordering::AcqRel);
+                }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
                 crate::services::s3_auto_sync::notify_db_changed(table);
             }
@@ -100,6 +107,26 @@ fn register_db_change_hook(conn: &Connection) {
 }
 
 impl Database {
+    /// Conservative read-only revision for short-lived generation consent.
+    /// It also rejects edit-then-restore changes between status observations.
+    pub(crate) fn verification_revision(&self) -> u64 {
+        self.verification_revision.load(Ordering::Acquire)
+    }
+    pub(crate) fn invalidate_verification_revision(&self) {
+        self.verification_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn verification_listener_port(&self) -> Result<Option<u16>, AppError> {
+        use rusqlite::OptionalExtension;
+        let conn = lock_conn!(self.conn);
+        conn.query_row(
+            "SELECT listen_port FROM proxy_config WHERE app_type = 'claude'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| AppError::Message("channel_verification.unavailable".into()))
+    }
     /// 初始化数据库连接并创建表
     ///
     /// 数据库文件位于 `~/.cc-switch/cc-switch.db`
@@ -123,10 +150,12 @@ impl Database {
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-        register_db_change_hook(&conn);
+        let verification_revision = Arc::new(AtomicU64::new(0));
+        register_db_change_hook(&conn, verification_revision.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
+            verification_revision,
         };
         db.create_tables()?;
 
@@ -202,10 +231,12 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        register_db_change_hook(&conn);
+        let verification_revision = Arc::new(AtomicU64::new(0));
+        register_db_change_hook(&conn, verification_revision.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
+            verification_revision,
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;

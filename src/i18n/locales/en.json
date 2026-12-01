@@ -3797,5 +3797,50 @@
     "unlinkImpact": "Keep the original client entry and routing references; only remove the shared binding.",
     "removeImpact": "Remove the channel-generated entry. Current or route-referenced entries cannot be removed.",
     "repair": "View status and repair"
+  },
+  "channelGeneration": {
+    "evidenceTitle": "Upstream generation check",
+    "prepare": "Check generation…",
+    "title": "Check {{app}} upstream generation",
+    "unknown": "Unknown: no check for the current configuration",
+    "running": "Checking; one request only…",
+    "cancelling": "Cancelling the local wait…",
+    "cancel": "Cancel wait",
+    "send": "Confirm one request",
+    "target": "Service",
+    "model": "Model",
+    "protocol": "Protocol",
+    "content": "Fixed test text to send",
+    "limits": "Non-streaming text generation, up to {{tokens}} output tokens and {{seconds}} seconds. No automatic retry or channel switching.",
+    "cost": "One generation request uses the saved API key. The provider may charge for it. An output limit does not guarantee a price.",
+    "privacy": "No client conversations, personal files, tools or history are sent. Test text and response bodies are not recorded. Cancelling the wait cannot guarantee that the upstream stops or waives charges.",
+    "scope": "Checks only YunSwitch non-streaming text generation directly against the upstream, using saved connection/model and fixed test parameters. Client loading, proxy routing, streaming, tools, long sessions and other advanced generation options remain unverified.",
+    "unsupported": "This configuration is outside this check’s scope. Only saved API keys with native Claude Messages or Codex Responses are supported. Check the client model and protocol first.",
+    "previewError": "Unable to prepare. The configuration may be unsupported, busy or changed. Check it and reopen. No request was sent.",
+    "runError": "Confirmation expired or the check did not complete. Review the latest status before preparing again; the upstream may have received the request.",
+    "cancelError": "Unable to cancel the local wait. Keep waiting for the result. No automatic resend occurs.",
+    "expired": "Confirmation expired. Cancel and prepare again.",
+    "states": {
+      "current": "Recent result for current settings",
+      "stale": "Old settings result; current status unknown",
+      "unknown": "Unknown",
+      "running": "Checking"
+    },
+    "outcomes": {
+      "succeeded": "Text generation completed",
+      "cancelled": "Local wait cancelled",
+      "timeout": "Wait timed out",
+      "transport": "Connection or transport failed",
+      "authentication": "Authentication rejected",
+      "rateLimited": "Rate limited",
+      "httpError": "Upstream HTTP error",
+      "redirect": "Redirect not followed",
+      "tooLarge": "Response exceeded inspection limit",
+      "unconfirmed": "Text completion not confirmed",
+      "upstreamError": "Structured upstream error",
+      "configurationChanged": "Settings changed before sending"
+    },
+    "trafficUnknown": "Actual client traffic: unknown",
+    "route": "Uses only an outbound proxy explicitly set in the app. Otherwise connects directly, without inheriting a system proxy."
   }
 }
