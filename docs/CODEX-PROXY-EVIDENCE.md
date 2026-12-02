@@ -12,3 +12,21 @@
 - 工作台仅返回完成时间与响应形式。代理保留内部 HMAC 证明，凭据、地址查询值、请求与响应正文、会话标识及上游错误原文均不进入工作台证据或诊断导出。
 
 这条证据的范围是代理观察到的一次协议完成。调用进程、客户端实际消费的响应、工具往返及长会话兼容仍待验证。源码与 Windows 验证均使用虚构密钥和模拟回环上游。
+
+## 验收记录
+
+产品提交 `677c00bda95cd2fc309a9dcb01423e8050c7e559` 的跨平台源码 CI 全部通过。前端 155 文件、1209 项测试通过，Windows 后端 3073 项单元和 128 项集成测试通过，6 项既有忽略。Linux、macOS 和 Windows + WSL2 也通过。独立源码审查和复审覆盖代理重启、替代鉴权、矛盾终态与请求预算。4 项定向回环回归通过，其中同址重定向的 HTTP 客户端用例连续通过 30 次。[源码 CI](https://github.com/yunhanhai/yunswitch/actions/runs/46830330481)
+
+本机通过 TypeScript、Prettier、Rustfmt、严格 Clippy、renderer 生产构建和 179 项供应商服务测试。前端全量首轮 1194 项通过、6 项失败、9 项因初始化超时跳过，涉及的 3 个文件放宽本机单次执行时限后共 60 项通过。代理回归 1634 项通过，既有 Alpha Search 用例发生回环连接中止，隔离复验通过。
+
+干净 Windows x64 runner 上，便携版与从公开 `.8` 升级的 MSI 共通过 **284 项**，其中 12 项覆盖代理归因、JSON/SSE、未知状态、密钥编辑与复原、compact、重启及实际 WebView 状态。回读了三份 artifact 的摘要、MSI/ZIP 校验文件、运行 EXE、内置构建标识和随包许可。首轮 Runner 在解析 `react/jsx-runtime` 时中断，随后两轮完整构建及验收成功。最终交付使用 `677c00bd` 的构建产物。[最终 Windows 验收](https://github.com/yunhanhai/yunswitch/actions/runs/46830474775)
+
+浏览器实渲染采用实际工作台组件和合成 IPC，覆盖简中、英文、繁中、日文，明暗主题、460px/1100px、长渠道名和完成转未知，10 张图对应的检查均通过。另回读了便携版与升级 MSI 的 4 张 WebView 截图。
+
+| 产物 | SHA-256 |
+| --- | --- |
+| Windows MSI | `28cc132eaab3d928ddd7ce883325d9c2635bfe5aed445942154a5431566f6f38` |
+| Windows 便携 ZIP | `4e49e5663d1ef3451edf7226cbe7a85b32f192ccd7a1f7aa73a05085dd13ebfc` |
+| 运行 EXE | `b69667825091fa1d7f364223502b3eae1f897b25347be2e743a472758c042f3b` |
+
+上述包属于 build-only 验收。真实供应商、客户端进程、工具往返、长会话、非 Windows 安装与公开 `.9` 同版本 MSI 升级待单独验证。[GitHub #40](https://github.com/yunhanhai/yunswitch/pull/40) · [Gitee !32](https://gitee.com/yunhanhai/yunswitch/pulls/32)
