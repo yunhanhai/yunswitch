@@ -172,6 +172,17 @@ export function ChannelWorkbenchStatus({
                     onBusyChange={handleBusy}
                   />
                 )}
+                {item.app === "codex" && (
+                  <ChannelGenerationCheck
+                    channelId={provider.id}
+                    app={item.app}
+                    mode="stream"
+                    evidence={item.streamGeneration}
+                    disabled={busy || verificationBusy}
+                    onRefresh={refresh}
+                    onBusyChange={handleBusy}
+                  />
+                )}
                 {(failed.includes(item.app) || item.sync === "drifted") && (
                   <p
                     role="alert"

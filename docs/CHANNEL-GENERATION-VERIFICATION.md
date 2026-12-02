@@ -2,6 +2,8 @@
 
 第二阶段基线 `52877785`，分支 `codex/channel-generation-verification`。在接入工作台的 Claude Code / Codex 状态下，由用户选择 **验证生成…**，查看发送范围后 **确认发送一次**。没有后台自动生成探测。
 
+后续源码的 [Codex 流式验证](CODEX-STREAM-VERIFICATION.md)使用独立的 **验证流式…** 入口与结果。下述非流式验收和限制仍按原范围保留，不从一个验证推导另一项能力。
+
 ## 一次验证说明什么
 
 只检验 YunSwitch 使用**已保存的有效配置**直连上游的原生非流式文本生成。Claude 使用 Messages，Codex 使用 Responses；各端读取独立模型及通用配置的有效结果。不是从真实客户端发起，不经过 YunSwitch 的模型路由、重试或故障转移。

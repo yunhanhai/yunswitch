@@ -3841,6 +3841,25 @@
       "configurationChanged": "送信前に設定が変更"
     },
     "trafficUnknown": "実クライアントの通信：不明",
-    "route": "アプリで明示した送信プロキシのみ使用します。未設定ならシステムプロキシを継承せず直接接続します。"
+    "route": "アプリで明示した送信プロキシのみ使用します。未設定ならシステムプロキシを継承せず直接接続します。",
+    "runningConfigurationChanged": "設定が変更されました。以前の検証は終了処理中で、現在の設定の最初のテキストと終端は未確認です。",
+    "streamTitle": "Codex 上流ストリーミング検証",
+    "prepareStream": "ストリーミングを検証…",
+    "streamDialogTitle": "{{app}} の上流ストリーミングテキストを検証",
+    "streamScope": "保存済み接続・モデルと固定パラメーターで、YunSwitch から上流へのネイティブ Responses ストリーミングテキストのみ検証します。クライアントの読み込み、プロキシ経路、ツール、長いセッション、プロトコル変換、その他の詳細設定は未検証です。",
+    "streamLimits": "ネイティブ Responses ストリーミングテキスト、最大 {{tokens}} 出力 token、合計 {{seconds}} 秒。送信は1回で、自動再試行や接続先の切り替えはありません。最初のテキストや HTTP 200 だけでは完了を確認できません。",
+    "firstText": "最初のテキスト",
+    "terminal": "プロトコル終端",
+    "notObserved": "未観測",
+    "firstTextTime": "観測済み（{{ms}} ミリ秒）",
+    "waitingText": "最初のテキストを待っています。生成内容は表示・保存しません。",
+    "observedTextWaiting": "{{ms}} ミリ秒で最初のテキストを観測しました。プロトコル終端を待機中で、完了はまだ未確認です。",
+    "terminals": {
+      "unknown": "未観測",
+      "completed": "Responses completed を観測",
+      "failed": "Responses failed を観測",
+      "incomplete": "Responses incomplete を観測",
+      "error": "ストリーム内エラーを観測"
+    }
   }
 }

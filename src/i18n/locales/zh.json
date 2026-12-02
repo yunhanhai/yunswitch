@@ -3841,6 +3841,25 @@
       "configurationChanged": "发送前配置已变化"
     },
     "trafficUnknown": "客户端真实请求：未知",
-    "route": "验证仅使用应用内明确设置的出站代理；未设置时直接连接，不继承系统代理。"
+    "route": "验证仅使用应用内明确设置的出站代理；未设置时直接连接，不继承系统代理。",
+    "runningConfigurationChanged": "配置已变化；旧验证仍在结束中，当前配置的首段与终态未知。",
+    "streamTitle": "Codex 上游流式验证",
+    "prepareStream": "验证流式…",
+    "streamDialogTitle": "验证 {{app}} 的上游流式文本",
+    "streamScope": "只验证 YunSwitch 使用已保存连接和模型、固定测试参数直连上游的原生 Responses 流式文本；不验证客户端加载、代理路由、工具、长会话、跨协议及其他高级选项。",
+    "streamLimits": "原生 Responses 流式文本，最多 {{tokens}} 个输出 token，总等待最长 {{seconds}} 秒；只发送一次，不自动重试或切换渠道。仅首段文本或 HTTP 200 不能证明完成。",
+    "firstText": "首段文本",
+    "terminal": "协议终态",
+    "notObserved": "未观察到",
+    "firstTextTime": "已观察到（{{ms}} 毫秒）",
+    "waitingText": "等待首段文本；不会展示或保存生成内容。",
+    "observedTextWaiting": "{{ms}} 毫秒观察到首段文本，等待协议终态；尚未确认完成。",
+    "terminals": {
+      "unknown": "未观察到",
+      "completed": "已观察到 Responses completed",
+      "failed": "已观察到 Responses failed",
+      "incomplete": "已观察到 Responses incomplete",
+      "error": "已观察到流内错误"
+    }
   }
 }
