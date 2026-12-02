@@ -52,6 +52,9 @@ vi.mock("@/lib/api", () => ({
     preview: vi.fn(),
     previewChange: vi.fn(),
     applyChange: vi.fn(),
+    listLinkCandidates: vi.fn(),
+    previewLink: vi.fn(),
+    linkExisting: vi.fn(),
     retryClient: vi.fn(),
     status: vi.fn(),
     getAll: vi.fn(),
@@ -615,6 +618,61 @@ describe("shared channel panel", () => {
       "data-channel-client",
       "codex",
     );
+    expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
+  });
+
+  it("opens the saved linked channel and shows the failed client when leaving a partial link", async () => {
+    const linked = { ...channel(), name: "Linked gateway" };
+    vi.mocked(universalProvidersApi.getAll)
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ [linked.id]: linked });
+    vi.mocked(universalProvidersApi.listLinkCandidates).mockResolvedValue({
+      claude: [{ id: "claude-entry", name: "Claude entry", eligible: true }],
+      codex: [{ id: "codex-entry", name: "Codex entry", eligible: true }],
+    });
+    vi.mocked(universalProvidersApi.previewLink).mockResolvedValue({
+      token: "synthetic-link-preview",
+      expiresAt: Date.now() + 300_000,
+      keySource: "claude",
+      credentialsDiffer: true,
+      apps: [],
+    });
+    vi.mocked(universalProvidersApi.linkExisting).mockResolvedValue({
+      ...complete,
+      channelId: linked.id,
+      syncedApps: ["claude"],
+      failedApps: ["codex"],
+    });
+    render(<UniversalProviderPanel />);
+    fireEvent.click(screen.getByTestId("shared-channel-link-open"));
+    await screen.findByRole("option", { name: "Claude entry" });
+    for (const [id, value] of [
+      ["name", linked.name],
+      ["claude", "claude-entry"],
+      ["codex", "codex-entry"],
+      ["key-source", "claude"],
+    ]) {
+      fireEvent.change(screen.getByTestId(`link-channel-${id}`), {
+        target: { value },
+      });
+    }
+    fireEvent.click(screen.getByTestId("link-channel-preview"));
+    fireEvent.click(await screen.findByTestId("link-channel-confirm"));
+    await screen.findByText(zh.universalProvider.link.partialTitle);
+    const repair = screen.getByRole("button", {
+      name: zh.channelWorkbench.repair,
+    });
+    await waitFor(() => expect(repair).toBeEnabled());
+    fireEvent.click(repair);
+    const status = await screen.findByTestId("channel-workbench-status");
+    const failure = await within(status).findByText(
+      zh.channelWorkbench.syncError,
+    );
+    expect(failure.closest("[data-channel-client]")).toHaveAttribute(
+      "data-channel-client",
+      "codex",
+    );
+    expect(universalProvidersApi.status).toHaveBeenCalledWith(linked.id);
     expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
   });
 

@@ -10,6 +10,7 @@ import { SharedChannelLinkModal } from "./SharedChannelLinkModal";
 import { universalProvidersApi } from "@/lib/api";
 import type {
   SharedChannelApp,
+  SharedChannelSaveOutcome,
   UniversalProvider,
   UniversalProvidersMap,
 } from "@/types";
@@ -166,6 +167,27 @@ export function UniversalProviderPanel({
     provider.name.toLowerCase().includes(query),
   );
 
+  const showSavedChannel = (result?: SharedChannelSaveOutcome) => {
+    returnToStatus.current = Boolean(result);
+    if (!result) return;
+    setSelectedId(result.id);
+    if (!result.name.toLowerCase().includes(query)) setSearch("");
+    setSyncFailures((previous) => ({
+      ...previous,
+      [result.id]: result.failedApps,
+    }));
+  };
+
+  const restoreEditorFocus = (trigger: HTMLElement | null) => {
+    const target = returnToStatus.current
+      ? selectedStatusButton.current
+      : trigger;
+    returnToStatus.current = false;
+    return target?.isConnected && target !== document.body
+      ? target
+      : addButton.current;
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -320,40 +342,24 @@ export function UniversalProviderPanel({
       <UniversalProviderFormModal
         isOpen={isFormOpen}
         onClose={(result) => {
-          returnToStatus.current = Boolean(result);
-          if (result) {
-            setSelectedId(result.id);
-            if (!result.name.toLowerCase().includes(query)) {
-              setSearch("");
-            }
-            setSyncFailures((previous) => ({
-              ...previous,
-              [result.id]: result.failedApps,
-            }));
-          }
+          showSavedChannel(result);
           setIsFormOpen(false);
           setEditingProvider(null);
         }}
-        restoreFocus={(trigger) => {
-          const target = returnToStatus.current
-            ? selectedStatusButton.current
-            : trigger;
-          returnToStatus.current = false;
-          return target?.isConnected && target !== document.body
-            ? target
-            : addButton.current;
-        }}
+        restoreFocus={restoreEditorFocus}
         onSave={handleSave}
         editingProvider={editingProvider}
         initialApp={initialApp}
       />
       {isLinkOpen && (
         <SharedChannelLinkModal
-          onClose={() => {
+          onClose={(result) => {
+            showSavedChannel(result);
             setIsLinkOpen(false);
-            void loadProviders();
+            if (!result) void loadProviders();
           }}
           onLinked={loadProviders}
+          restoreFocus={restoreEditorFocus}
         />
       )}
       <ConfirmDialog

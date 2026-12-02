@@ -58,16 +58,16 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
       `focus workbench control ${selector}`,
     );
   };
-  const press = async (key, windowsVirtualKeyCode, modifiers) => {
-    for (const type of ["keyDown", "keyUp"]) {
-      await cdp.send("Input.dispatchKeyEvent", {
-        type,
-        key,
-        code: key,
-        windowsVirtualKeyCode,
-        modifiers,
-      });
-    }
+  const press = async (key, windowsVirtualKeyCode, modifiers = 0) => {
+    const event = { key, code: key, windowsVirtualKeyCode, modifiers };
+    const text = key === "Enter" ? "\r" : "";
+    await cdp.send("Input.dispatchKeyEvent", {
+      ...event,
+      type: text ? "keyDown" : "rawKeyDown",
+      text,
+      unmodifiedText: text,
+    });
+    await cdp.send("Input.dispatchKeyEvent", { ...event, type: "keyUp" });
   };
   const setInput = async (selector, value) => {
     await focus(selector);

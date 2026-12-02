@@ -11,6 +11,7 @@ import { universalProvidersApi } from "@/lib/api";
 import type {
   ChannelChangePreview,
   SharedChannelApp,
+  SharedChannelSaveOutcome,
   SharedChannelSaveResult,
   UniversalProvider,
   UniversalProviderConnections,
@@ -25,11 +26,7 @@ import { deepClone } from "@/utils/deepClone";
 
 interface UniversalProviderFormModalProps {
   isOpen: boolean;
-  onClose: (result?: {
-    id: string;
-    name: string;
-    failedApps: SharedChannelApp[];
-  }) => void;
+  onClose: (result?: SharedChannelSaveOutcome) => void;
   restoreFocus?: (trigger: HTMLElement | null) => HTMLElement | null;
   onSave: (
     provider: UniversalProvider,
@@ -160,13 +157,16 @@ export function UniversalProviderFormModal({
     }
   }, [isOpen, isSaving, preview, errorKey, needsSync]);
 
+  const focusInvalidUrl = useCallback((id: string) => {
+    const field = formRef.current?.querySelector<HTMLInputElement>(`#${id}`);
+    field?.focus({ preventScroll: true });
+    // Leave enough room below the input for the inline error above the footer.
+    field?.scrollIntoView?.({ block: "center" });
+  }, []);
+
   useEffect(() => {
-    if (invalidUrlId) {
-      formRef.current
-        ?.querySelector<HTMLInputElement>(`#${invalidUrlId}`)
-        ?.focus();
-    }
-  }, [invalidUrlId]);
+    if (invalidUrlId) focusInvalidUrl(invalidUrlId);
+  }, [focusInvalidUrl, invalidUrlId]);
 
   const updateDraft = useCallback((patch: Partial<UniversalProvider>) => {
     previewGeneration.current += 1;
@@ -285,9 +285,7 @@ export function UniversalProviderFormModal({
     if (invalidId) {
       setErrorKey(null);
       if (invalidUrlId === invalidId) {
-        formRef.current
-          ?.querySelector<HTMLInputElement>(`#${invalidId}`)
-          ?.focus();
+        focusInvalidUrl(invalidId);
       } else {
         setInvalidUrlId(invalidId);
       }

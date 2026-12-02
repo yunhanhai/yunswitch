@@ -689,6 +689,12 @@ export interface SharedChannelSaveResult {
   failedApps: SharedChannelApp[];
 }
 
+export interface SharedChannelSaveOutcome {
+  id: string;
+  name: string;
+  failedApps: SharedChannelApp[];
+}
+
 export type SharedChannelLinkApp = "claude" | "codex";
 
 export interface SharedChannelLinkCandidate {

@@ -12,11 +12,13 @@ import type {
   SharedChannelLinkPreview,
   SharedChannelLinkRequest,
   SharedChannelLinkResult,
+  SharedChannelSaveOutcome,
 } from "@/types";
 
 interface SharedChannelLinkModalProps {
-  onClose: () => void;
+  onClose: (result?: SharedChannelSaveOutcome) => void;
   onLinked: () => Promise<void>;
+  restoreFocus?: (trigger: HTMLElement | null) => HTMLElement | null;
 }
 
 const apps = ["claude", "codex"] as const;
@@ -33,6 +35,7 @@ const selectClassName =
 export function SharedChannelLinkModal({
   onClose,
   onLinked,
+  restoreFocus,
 }: SharedChannelLinkModalProps) {
   const { t } = useTranslation();
   const [channelId] = useState(() => crypto.randomUUID());
@@ -129,10 +132,22 @@ export function SharedChannelLinkModal({
       ),
     );
 
+  const closeWithResult = (result?: SharedChannelLinkResult) => {
+    onClose(
+      result
+        ? {
+            id: result.channelId,
+            name: name.trim(),
+            failedApps: result.failedApps,
+          }
+        : undefined,
+    );
+  };
+
   const requestClose = () => {
     if (submitting.current) return;
     previewGeneration.current += 1;
-    onClose();
+    closeWithResult(committed ?? undefined);
   };
 
   const handlePreview = async () => {
@@ -188,7 +203,9 @@ export function SharedChannelLinkModal({
       setPreview(null);
       // Refresh failure cannot undo a committed relationship.
       await onLinked().catch(() => undefined);
-      if (mounted.current && result.failedApps.length === 0) onClose();
+      if (mounted.current && result.failedApps.length === 0) {
+        closeWithResult(result);
+      }
     } catch {
       if (mounted.current) {
         // Never render an upstream/IPC message or a serialized configuration.
@@ -219,12 +236,14 @@ export function SharedChannelLinkModal({
           failedApps.push(app);
         }
       }
-      const result = { saved: true as const, syncedApps: [], failedApps };
+      const result = { ...committed, failedApps };
       if (!mounted.current) return;
       if (failedApps.length) setError("resyncError");
-      setCommitted({ ...result, channelId: committed.channelId });
+      setCommitted(result);
       await onLinked().catch(() => undefined);
-      if (mounted.current && result.failedApps.length === 0) onClose();
+      if (mounted.current && result.failedApps.length === 0) {
+        closeWithResult(result);
+      }
     } catch {
       if (mounted.current) setError("resyncError");
     } finally {
@@ -238,6 +257,7 @@ export function SharedChannelLinkModal({
       isOpen
       modal
       closeDisabled={saving}
+      restoreFocus={restoreFocus}
       title={t("universalProvider.link.open")}
       onClose={requestClose}
       footer={
@@ -248,7 +268,7 @@ export function SharedChannelLinkModal({
             disabled={saving}
             onClick={requestClose}
           >
-            {t(committed ? "common.close" : "common.cancel")}
+            {t(committed ? "channelWorkbench.repair" : "common.cancel")}
           </Button>
           {committed ? (
             <Button
