@@ -4,7 +4,9 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogClose,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -35,6 +37,11 @@ export function ChannelWorkbenchHelp() {
           <p>{t("channelWorkbench.helpStatus")}</p>
           <p>{t("channelWorkbench.helpEvidence")}</p>
         </div>
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">{t("common.close")}</Button>
+          </DialogClose>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

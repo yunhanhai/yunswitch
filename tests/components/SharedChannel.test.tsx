@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import zh from "@/i18n/locales/zh.json";
@@ -312,15 +313,18 @@ describe("shared channel form", () => {
       target: { value: "Retained draft" },
     });
     await previewAndConfirm();
-    expect(screen.getByRole("button", { name: "正在保存…" })).toBeDisabled();
+    const apply = screen.getByRole("button", { name: "正在保存…" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(apply);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(close).not.toHaveBeenCalled();
     await act(async () =>
       reject(new Error("raw-secret-error-must-not-render")),
     );
     expect(screen.getByRole("alert")).toHaveTextContent(
-      zh.channelWorkbench.previewAgain,
+      zh.channelWorkbench.applyError,
     );
+    expect(screen.getByRole("alert")).toHaveFocus();
     expect(screen.getByLabelText("名称")).toHaveValue("Retained draft");
     expect(screen.getByLabelText("共享 API Key")).toHaveValue(
       "synthetic-key-do-not-use",
@@ -338,7 +342,9 @@ describe("shared channel form", () => {
       syncedApps: ["claude"],
       failedApps: ["codex"],
     });
-    vi.mocked(universalProvidersApi.retryClient).mockResolvedValue(complete);
+    vi.mocked(universalProvidersApi.retryClient)
+      .mockRejectedValueOnce(new Error("raw-secret-error-must-not-render"))
+      .mockResolvedValueOnce(complete);
     const close = vi.fn();
     render(<UniversalProviderFormModal isOpen onClose={close} onSave={save} />);
     fireEvent.change(screen.getByLabelText("共享 API 地址"), {
@@ -352,9 +358,16 @@ describe("shared channel form", () => {
       expect(screen.getByRole("status")).toHaveTextContent("Codex"),
     );
     expect(close).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("共享 API Key")).toBeDisabled();
+    expect(screen.queryByLabelText("共享 API Key")).not.toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole("button", { name: zh.universalProvider.link.resync }),
+      screen.getByRole("button", { name: zh.channelWorkbench.retryFailed }),
+    );
+    const feedback = await screen.findByRole("alert");
+    expect(feedback).toHaveTextContent("Codex");
+    expect(feedback).not.toHaveTextContent("raw-secret-error-must-not-render");
+    expect(feedback).toHaveFocus();
+    fireEvent.click(
+      screen.getByRole("button", { name: zh.channelWorkbench.retryFailed }),
     );
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(save).toHaveBeenCalledOnce();
@@ -362,6 +375,7 @@ describe("shared channel form", () => {
       save.mock.calls[0][0].id,
       "codex",
     );
+    expect(universalProvidersApi.retryClient).toHaveBeenCalledTimes(2);
   });
 
   it("does not replace an open draft when the saved provider list refreshes", () => {
@@ -409,7 +423,7 @@ describe("shared channel form", () => {
     await previewAndConfirm();
     await screen.findByRole("status");
     fireEvent.click(
-      screen.getByRole("button", { name: zh.universalProvider.link.resync }),
+      screen.getByRole("button", { name: zh.channelWorkbench.retryFailed }),
     );
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(save).toHaveBeenCalledOnce();
@@ -477,6 +491,55 @@ describe("shared channel form", () => {
     expect(document.body).not.toHaveTextContent("old-preview");
   });
 
+  it("focuses the invalid client URL and previews the corrected draft on form submission", async () => {
+    const onSave = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <UniversalProviderFormModal
+        isOpen
+        onClose={vi.fn()}
+        onSave={onSave}
+        editingProvider={channel()}
+      />,
+    );
+    const codexUrl = screen.getByLabelText(zh.universalProvider.appBaseUrl, {
+      selector: "#shared-codex-baseUrl",
+    });
+    fireEvent.change(codexUrl, {
+      target: { value: "ftp://127.0.0.1" },
+    });
+    await user.click(
+      screen.getByRole("button", { name: zh.channelWorkbench.preview }),
+    );
+    expect(codexUrl).toHaveFocus();
+    expect(codexUrl).toHaveAttribute("aria-invalid", "true");
+    expect(codexUrl).toHaveAccessibleDescription(
+      zh.channelWorkbench.invalidApiUrl,
+    );
+    expect(universalProvidersApi.previewChange).not.toHaveBeenCalled();
+
+    fireEvent.change(codexUrl, {
+      target: { value: "http://127.0.0.1:18888/codex" },
+    });
+    fireEvent.submit(codexUrl.closest("form")!);
+    expect(
+      await screen.findByRole("heading", {
+        name: zh.channelWorkbench.preview,
+      }),
+    ).toHaveFocus();
+    expect(onSave).not.toHaveBeenCalled();
+
+    await user.click(
+      screen.getByRole("button", { name: zh.channelWorkbench.editDraft }),
+    );
+    expect(screen.getByLabelText(zh.universalProvider.name)).toHaveFocus();
+    expect(
+      screen.getByLabelText(zh.universalProvider.appBaseUrl, {
+        selector: "#shared-codex-baseUrl",
+      }),
+    ).toHaveValue("http://127.0.0.1:18888/codex");
+  });
+
   it("requires at least one selected client", () => {
     render(
       <UniversalProviderFormModal
@@ -498,6 +561,86 @@ describe("shared channel form", () => {
 });
 
 describe("shared channel panel", () => {
+  it("searches channel names locally and restores focus when clearing the search", async () => {
+    const first = { ...channel(), name: "East gateway" };
+    const second = { ...channel(), id: "other", name: "West gateway" };
+    vi.mocked(universalProvidersApi.getAll).mockResolvedValue({
+      [first.id]: first,
+      [second.id]: second,
+    });
+    render(<UniversalProviderPanel />);
+    const search = await screen.findByRole("textbox", {
+      name: zh.channelWorkbench.search,
+    });
+    fireEvent.change(search, { target: { value: " WEST " } });
+    expect(
+      screen.getByRole("heading", { name: second.name }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: first.name })).toBeNull();
+    fireEvent.change(search, { target: { value: first.apiKey } });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      zh.channelWorkbench.noMatches,
+    );
+    fireEvent.click(screen.getByRole("button", { name: zh.common.clear }));
+    expect(search).toHaveFocus();
+    expect(
+      screen.getByRole("heading", { name: first.name }),
+    ).toBeInTheDocument();
+    expect(universalProvidersApi.getAll).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a partial failure on the affected client when returning to status", async () => {
+    const original = channel();
+    vi.mocked(universalProvidersApi.getAll).mockResolvedValue({
+      [original.id]: original,
+    });
+    vi.mocked(universalProvidersApi.applyChange).mockResolvedValueOnce({
+      ...complete,
+      syncedApps: ["claude"],
+      failedApps: ["codex"],
+    });
+    render(<UniversalProviderPanel />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: zh.common.edit }),
+    );
+    await previewAndConfirm();
+    fireEvent.click(
+      await screen.findByRole("button", { name: zh.channelWorkbench.repair }),
+    );
+    const status = await screen.findByTestId("channel-workbench-status");
+    const notice = await within(status).findByRole("alert");
+    expect(notice).toHaveTextContent(zh.channelWorkbench.syncError);
+    expect(notice.closest("[data-channel-client]")).toHaveAttribute(
+      "data-channel-client",
+      "codex",
+    );
+    expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
+  });
+
+  it("reveals the saved channel when its new name falls outside the search", async () => {
+    const original = channel();
+    const updated = { ...original, name: "Renamed gateway" };
+    vi.mocked(universalProvidersApi.getAll)
+      .mockResolvedValueOnce({ [original.id]: original })
+      .mockResolvedValueOnce({ [original.id]: updated });
+    render(<UniversalProviderPanel />);
+    const search = await screen.findByRole("textbox", {
+      name: zh.channelWorkbench.search,
+    });
+    fireEvent.change(search, { target: { value: "Synthetic" } });
+    fireEvent.click(screen.getByRole("button", { name: zh.common.edit }));
+    fireEvent.change(screen.getByLabelText(zh.universalProvider.name), {
+      target: { value: updated.name },
+    });
+    await previewAndConfirm();
+    expect(
+      await screen.findByRole("heading", { name: updated.name }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("channel-workbench-status")).toBeInTheDocument();
+    expect(search).toHaveValue("");
+  });
+
   it("duplicates a linked channel without claiming its original provider IDs", async () => {
     const original = {
       ...channel(),

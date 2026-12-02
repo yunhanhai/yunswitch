@@ -36,14 +36,53 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
   const claudePath = join(homedir(), ".claude", "settings.json");
   const codexPath = join(homedir(), ".codex", "config.toml");
   let blocked = false;
-  const click = async (selector) =>
-    until(
+  const card = `[data-channel-id="${channel.id}"]`;
+  const edit = `${card} [data-testid=shared-channel-edit]`;
+  const nameField = "[data-testid=shared-channel-name]";
+  const keyField = "[data-testid=shared-channel-api-key]";
+  const submit = "[data-testid=shared-channel-submit]";
+  const review = "[data-testid=channel-change-preview]";
+  const statusToggle = `${card} button[aria-expanded]`;
+  const focused = (selector) =>
+    cdp.evaluate(
+      `document.activeElement?.matches(${JSON.stringify(selector)})`,
+    );
+  const focus = async (selector) => {
+    await until(
+      () =>
+        cdp.evaluate(`(() => {
+          const item = document.querySelector(${JSON.stringify(selector)});
+          item?.focus();
+          return !!item && document.activeElement === item;
+        })()`),
+      `focus workbench control ${selector}`,
+    );
+  };
+  const press = async (key, windowsVirtualKeyCode, modifiers) => {
+    for (const type of ["keyDown", "keyUp"]) {
+      await cdp.send("Input.dispatchKeyEvent", {
+        type,
+        key,
+        code: key,
+        windowsVirtualKeyCode,
+        modifiers,
+      });
+    }
+  };
+  const setInput = async (selector, value) => {
+    await focus(selector);
+    await cdp.evaluate(
+      `document.querySelector(${JSON.stringify(selector)}).select()`,
+    );
+    await cdp.send("Input.insertText", { text: value });
+    await until(
       () =>
         cdp.evaluate(
-          `(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b || b.disabled || !b.getClientRects().length) return false; b.click(); return true; })()`,
+          `document.querySelector(${JSON.stringify(selector)})?.value === ${JSON.stringify(value)}`,
         ),
-      `click ${selector}`,
+      "workbench draft input",
     );
+  };
   try {
     const p = await preview(channel);
     assert.ok(!JSON.stringify(p).includes(channel.apiKey));
@@ -115,34 +154,6 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
       `${label} channel workbench rotation preserves independent settings and keeps service evidence unknown`,
     );
 
-    // Replace only this synthetic runner file with a directory to reproduce a
-    // genuine target write failure, then restore it before cleanup.
-    const claude = await readFile(claudePath);
-    await rm(claudePath);
-    await mkdir(claudePath);
-    blocked = true;
-    const failingDraft = { ...draft, apiKey: "fake-workbench-final-key" };
-    const failingPreview = await preview(failingDraft);
-    const result = await apply(failingDraft, failingPreview.token);
-    assert.deepEqual(result.failedApps, ["claude"]);
-    assert.deepEqual(result.syncedApps, ["codex"]);
-    const external =
-      (await readFile(codexPath, "utf8")) + "\n# synthetic external note\n";
-    await writeFile(codexPath, external);
-    await rmdir(claudePath);
-    blocked = false;
-    await writeFile(claudePath, claude);
-    const retried = await cdp.invoke("retry_channel_client", {
-      id: channel.id,
-      appType: "claude",
-    });
-    assert.deepEqual(retried.failedApps, []);
-    assert.equal(await readFile(codexPath, "utf8"), external);
-    assert.ok((await status()).apps.every((app) => app.sync === "matched"));
-    check(
-      `${label} channel workbench reports a real partial write failure and retries only the failed client`,
-    );
-
     await cdp.evaluate("location.reload()");
     await until(
       () =>
@@ -152,22 +163,132 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
       "return to client list",
     );
     await selectClient(cdp, until, "Claude Code");
-    await click('[data-testid="channel-workbench-open"]');
+    await focus('[data-testid="channel-workbench-open"]');
+    await press("Enter", 13);
     await until(
-      () =>
-        cdp.evaluate(
-          "document.body.innerText.includes('CI channel workbench')",
-        ),
-      "workbench channel visible",
+      () => focused("header button:has(svg.lucide-arrow-left)"),
+      "focus the workbench header",
     );
-    // The outgoing client list keeps its headings until the view transition
-    // finishes. Wait for the actual channel container, not a matching heading.
     await until(
-      () =>
-        cdp.evaluate(
-          `(() => { const heading = [...document.querySelectorAll('h3')].find(e => e.textContent === 'CI channel workbench' && e.closest('div.rounded-xl')?.querySelector('button:has(svg.lucide-refresh-cw)')); const button = heading?.closest('div.rounded-xl')?.querySelector('button:has(svg.lucide-refresh-cw)'); if (!button) return false; button.click(); return true; })()`,
-        ),
-      "open the channel status after the view transition",
+      () => cdp.evaluate(`!!document.querySelector(${JSON.stringify(edit)})`),
+      "workbench channel visible after navigation",
+    );
+    const search = "[role=search] input";
+    await setInput(search, "no matching synthetic channel");
+    await until(
+      () => cdp.evaluate(`!document.querySelector(${JSON.stringify(edit)})`),
+      "filter out the non-matching channel",
+    );
+    await press("Escape", 27);
+    await focus(edit);
+    assert.equal(
+      await cdp.evaluate("document.querySelector('[role=search] input').value"),
+      "",
+    );
+    check(`${label} packaged channel name search and Escape clearing`);
+
+    await press("Enter", 13);
+    const editorTitle = '[role="dialog"][aria-modal=true] h2';
+    await until(() => focused(editorTitle), "focus the named channel editor");
+    await press("Tab", 9);
+    assert.equal(await focused(nameField), true);
+    await press("Tab", 9, 8);
+    assert.equal(
+      await focused('[role="dialog"] button:has(svg.lucide-arrow-left)'),
+      true,
+    );
+    await press("Tab", 9, 8);
+    assert.equal(await focused(submit), true);
+    await press("Tab", 9);
+    assert.equal(
+      await focused('[role="dialog"] button:has(svg.lucide-arrow-left)'),
+      true,
+    );
+    await setInput(nameField, "Unapplied runner draft");
+    await press("Enter", 13);
+    await until(
+      () => focused(`${review} h3`),
+      "Enter previews and focuses the review",
+    );
+    const renderedPreview = await cdp.evaluate(
+      `document.querySelector(${JSON.stringify(review)}).innerText`,
+    );
+    assert.match(renderedPreview, /Claude Code/);
+    assert.match(renderedPreview, /Codex/);
+    assert.ok(!renderedPreview.includes(draft.apiKey));
+    await cdp.screenshot(
+      `${label.replaceAll(" ", "-")}-channel-workbench-keyboard-preview.png`,
+    );
+    await press("Escape", 27);
+    await until(
+      () => focused(edit),
+      "Escape cancels and restores the edit trigger",
+    );
+    assert.equal(
+      (await cdp.invoke("get_universal_provider", { id: channel.id })).name,
+      channel.name,
+    );
+    check(
+      `${label} packaged workbench keyboard focus, redacted preview and cancel without applying`,
+    );
+
+    await press("Enter", 13);
+    await until(() => focused(editorTitle), "reopen the same saved channel");
+    // The clean runner owns this synthetic file and its original contents.
+    const claude = await readFile(claudePath);
+    await rm(claudePath);
+    await mkdir(claudePath);
+    blocked = true;
+    const nextKey = "fake-workbench-final-key";
+    await setInput(keyField, nextKey);
+    await press("Enter", 13);
+    await until(() => focused(`${review} h3`), "review the key rotation");
+    await focus(submit);
+    await press("Enter", 13);
+    const failure = '[role="dialog"] [role=status]';
+    await until(
+      () => focused(failure),
+      "focus the partial synchronization feedback",
+    );
+    const partial = await cdp.evaluate(
+      `document.querySelector(${JSON.stringify(failure)}).innerText`,
+    );
+    assert.match(partial, /Claude Code/);
+    assert.doesNotMatch(partial, /Codex/);
+    assert.equal(
+      await cdp.evaluate(
+        `!document.querySelector(${JSON.stringify(keyField)})`,
+      ),
+      true,
+    );
+    assert.equal(
+      (await cdp.invoke("get_universal_provider", { id: channel.id })).apiKey,
+      nextKey,
+    );
+    const applied = await status();
+    assert.equal(
+      applied.apps.find((item) => item.app === "codex").sync,
+      "matched",
+    );
+    await cdp.screenshot(
+      `${label.replaceAll(" ", "-")}-channel-workbench-partial.png`,
+    );
+    const external =
+      (await readFile(codexPath, "utf8")) + "\n# synthetic external note\n";
+    await writeFile(codexPath, external);
+    await rmdir(claudePath);
+    blocked = false;
+    await writeFile(claudePath, claude);
+    await focus(submit);
+    await press("Enter", 13);
+    await until(
+      () => focused(statusToggle),
+      "retry only the failed client and focus the status",
+    );
+    assert.equal(await readFile(codexPath, "utf8"), external);
+    assert.ok((await status()).apps.every((app) => app.sync === "matched"));
+    check(
+      `${label} channel workbench reports a real partial write failure and retries only the failed client`,
     );
     await until(
       () =>
@@ -183,7 +304,7 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
       "document.querySelector('[data-testid=channel-workbench-status]').innerText",
     );
     assert.ok(/Unknown|未知/.test(rendered));
-    assert.ok(!rendered.includes(failingDraft.apiKey));
+    assert.ok(!rendered.includes(nextKey));
     check(
       `${label} packaged workbench exposes per-client status, unknown evidence and recovery actions`,
     );

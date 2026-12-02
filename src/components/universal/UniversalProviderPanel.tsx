@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Layers, Link2, Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -17,6 +17,7 @@ import { deepClone } from "@/utils/deepClone";
 import { ChannelWorkbenchStatus } from "./ChannelWorkbenchStatus";
 import { ChannelWorkbenchHelp } from "./ChannelWorkbenchHelp";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { ManagementListSearch } from "@/components/common/ManagementListSearch";
 import { RequestDiagnosticsPanel } from "@/components/proxy/RequestDiagnosticsPanel";
 
 interface UniversalProviderPanelProps {
@@ -46,7 +47,15 @@ export function UniversalProviderPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
+  const [search, setSearch] = useState("");
+  const [syncFailures, setSyncFailures] = useState<
+    Record<string, SharedChannelApp[]>
+  >({});
   const [loadFailed, setLoadFailed] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const selectedStatusButton = useRef<HTMLButtonElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  const returnToStatus = useRef(false);
   const [diagnostic, setDiagnostic] = useState<{
     app: SharedChannelApp;
     running: boolean;
@@ -76,10 +85,21 @@ export function UniversalProviderPanel({
 
   useEffect(() => {
     onFormOpenChange?.(
-      isFormOpen || isLinkOpen || !!diagnostic || verificationBusy,
+      isFormOpen ||
+        isLinkOpen ||
+        deleteConfirm.open ||
+        !!diagnostic ||
+        verificationBusy,
     );
     return () => onFormOpenChange?.(false);
-  }, [isFormOpen, isLinkOpen, diagnostic, verificationBusy, onFormOpenChange]);
+  }, [
+    isFormOpen,
+    isLinkOpen,
+    deleteConfirm.open,
+    diagnostic,
+    verificationBusy,
+    onFormOpenChange,
+  ]);
 
   useEffect(() => {
     if (!initialEditId || loading) return;
@@ -98,7 +118,6 @@ export function UniversalProviderPanel({
       const result = await universalProvidersApi.applyChange(provider, token);
       if (result.failedApps.length === 0)
         toast.success(t("channelWorkbench.savedNotice"));
-      setSelectedId(provider.id);
       await loadProviders();
       return result;
     },
@@ -110,6 +129,12 @@ export function UniversalProviderPanel({
     setBusyId(deleteConfirm.id);
     try {
       await universalProvidersApi.delete(deleteConfirm.id);
+      setSyncFailures((previous) => {
+        const next = { ...previous };
+        delete next[deleteConfirm.id];
+        return next;
+      });
+      setSelectedId((id) => (id === deleteConfirm.id ? undefined : id));
       toast.success(t("universalProvider.deleted"));
       await loadProviders();
     } catch {
@@ -136,41 +161,58 @@ export function UniversalProviderPanel({
   );
 
   const providerList = Object.values(providers);
+  const query = search.trim().toLowerCase();
+  const matchingProviders = providerList.filter((provider) =>
+    provider.name.toLowerCase().includes(query),
+  );
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Layers className="h-5 w-5 text-primary" />
-        <h2 className="text-lg font-semibold">{t("channelWorkbench.title")}</h2>
-        <ChannelWorkbenchHelp />
-        <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-          {providerList.length}
-        </span>
-        <Button
-          className="ml-auto"
-          data-testid="shared-channel-link-open"
-          size="sm"
-          variant="outline"
-          onClick={() => setIsLinkOpen(true)}
-        >
-          <Link2 className="mr-1.5 h-4 w-4" />
-          {t("universalProvider.link.open")}
-        </Button>
-        <Button
-          data-testid="shared-channel-add"
-          size="sm"
-          onClick={() => {
-            setEditingProvider(null);
-            setIsFormOpen(true);
-          }}
-        >
-          <Plus className="mr-1.5 h-4 w-4" />
-          {t("universalProvider.add")}
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="text-lg font-semibold">
+            {t("universalProvider.title")}
+          </h2>
+          <ChannelWorkbenchHelp />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            data-testid="shared-channel-link-open"
+            size="sm"
+            variant="outline"
+            className="h-auto min-h-8 max-w-full whitespace-normal"
+            onClick={() => setIsLinkOpen(true)}
+          >
+            <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t("universalProvider.link.open")}
+          </Button>
+          <Button
+            ref={addButton}
+            data-testid="shared-channel-add"
+            size="sm"
+            className="h-auto min-h-8 max-w-full whitespace-normal bg-blue-600 hover:bg-blue-700"
+            onClick={() => {
+              setEditingProvider(null);
+              setIsFormOpen(true);
+            }}
+          >
+            <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t("universalProvider.add")}
+          </Button>
+        </div>
       </div>
-      <p className="text-sm text-muted-foreground">
-        {t("channelWorkbench.intro")}
-      </p>
+      {!loading && !loadFailed && providerList.length > 0 && (
+        <fieldset disabled={verificationBusy} className="min-w-0">
+          <ManagementListSearch
+            value={search}
+            onValueChange={setSearch}
+            placeholder={t("channelWorkbench.search")}
+            ariaLabel={t("channelWorkbench.search")}
+            clearLabel={t("common.clear")}
+            className="mb-0 max-w-sm"
+          />
+        </fieldset>
+      )}
       {loading ? (
         <div
           className="flex items-center justify-center py-12"
@@ -196,20 +238,37 @@ export function UniversalProviderPanel({
             {t("universalProvider.emptyHint")}
           </p>
         </div>
+      ) : matchingProviders.length === 0 ? (
+        <p role="status" className="px-1 py-4 text-sm text-muted-foreground">
+          {t("channelWorkbench.noMatches")}
+        </p>
       ) : (
         <div className="space-y-4">
-          {providerList.map((provider) => (
-            <div key={provider.id} className="rounded-xl border bg-card p-4">
+          {matchingProviders.map((provider) => (
+            <div
+              key={provider.id}
+              className="rounded-xl border bg-card p-4"
+              data-channel-id={provider.id}
+            >
               <UniversalProviderCard
                 provider={provider}
                 busy={busyId !== null || verificationBusy}
+                isStatusOpen={selectedId === provider.id}
+                statusButtonRef={
+                  selectedId === provider.id ? selectedStatusButton : undefined
+                }
                 onEdit={(selected) => {
                   setEditingProvider(selected);
                   setIsFormOpen(true);
                 }}
-                onDelete={(id) =>
-                  setDeleteConfirm({ open: true, id, name: providers[id].name })
-                }
+                onDelete={(id, trigger) => {
+                  deleteTrigger.current = trigger;
+                  setDeleteConfirm({
+                    open: true,
+                    id,
+                    name: providers[id].name,
+                  });
+                }}
                 onSync={(id) =>
                   setSelectedId(selectedId === id ? undefined : id)
                 }
@@ -221,6 +280,18 @@ export function UniversalProviderPanel({
                   onBusyChange={setVerificationBusy}
                   onClient={onClient}
                   onRouting={onRouting}
+                  failedApps={syncFailures[provider.id]}
+                  onRetryResult={(app, failed) =>
+                    setSyncFailures((previous) => ({
+                      ...previous,
+                      [provider.id]: [
+                        ...(previous[provider.id] ?? []).filter(
+                          (item) => item !== app,
+                        ),
+                        ...(failed ? [app] : []),
+                      ],
+                    }))
+                  }
                   onDiagnostics={(app, running) =>
                     setDiagnostic({ app, running })
                   }
@@ -233,6 +304,7 @@ export function UniversalProviderPanel({
       {diagnostic && (
         <FullScreenPanel
           isOpen
+          modal
           title={t("channelWorkbench.diagnostics")}
           onClose={() => setDiagnostic(undefined)}
         >
@@ -247,9 +319,29 @@ export function UniversalProviderPanel({
       )}
       <UniversalProviderFormModal
         isOpen={isFormOpen}
-        onClose={() => {
+        onClose={(result) => {
+          returnToStatus.current = Boolean(result);
+          if (result) {
+            setSelectedId(result.id);
+            if (!result.name.toLowerCase().includes(query)) {
+              setSearch("");
+            }
+            setSyncFailures((previous) => ({
+              ...previous,
+              [result.id]: result.failedApps,
+            }));
+          }
           setIsFormOpen(false);
           setEditingProvider(null);
+        }}
+        restoreFocus={(trigger) => {
+          const target = returnToStatus.current
+            ? selectedStatusButton.current
+            : trigger;
+          returnToStatus.current = false;
+          return target?.isConnected && target !== document.body
+            ? target
+            : addButton.current;
         }}
         onSave={handleSave}
         editingProvider={editingProvider}
@@ -279,6 +371,12 @@ export function UniversalProviderPanel({
         )}
         confirmText={t("common.delete")}
         pending={busyId === deleteConfirm.id}
+        onCloseAutoFocus={() =>
+          (deleteTrigger.current?.isConnected
+            ? deleteTrigger.current
+            : addButton.current
+          )?.focus()
+        }
         onConfirm={handleDelete}
         onCancel={() => setDeleteConfirm({ open: false, id: "", name: "" })}
       />
