@@ -6,7 +6,7 @@ use crate::app_config::AppType;
 use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
 use crate::database::Database;
 use crate::provider::Provider;
-use crate::proxy::diagnostics::{Detail, Diagnostics, Snapshot};
+use crate::proxy::diagnostics::{Detail, Diagnostics, ProxyCompletion, Snapshot};
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 use crate::proxy::server::ProxyServer;
 use crate::proxy::switch_lock::SwitchLockManager;
@@ -3922,6 +3922,18 @@ impl ProxyService {
             .await
             .as_ref()
             .map_or_else(Snapshot::default, |diagnostics| diagnostics.snapshot())
+    }
+
+    pub(crate) async fn channel_proxy_status(
+        &self,
+        proof: Option<&crate::services::provider::codex_proxy_evidence::ConfigurationProof>,
+    ) -> (bool, Option<ProxyCompletion>) {
+        let server = self.server.read().await;
+        let completion = server
+            .as_ref()
+            .zip(proof)
+            .and_then(|(server, proof)| server.diagnostics().proxy_completion(proof));
+        (server.is_some(), completion)
     }
 
     pub(crate) async fn rate_limit_waits_for_ui(&self) -> Vec<RateLimitWaiting> {

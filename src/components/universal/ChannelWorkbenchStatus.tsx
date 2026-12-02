@@ -149,7 +149,6 @@ export function ChannelWorkbenchStatus({
                             : "channelWorkbench.direct",
                       ),
                     ],
-                    ["evidence", t("channelGeneration.trafficUnknown")],
                   ].map(([label, value]) => (
                     <div
                       key={label}
@@ -161,6 +160,37 @@ export function ChannelWorkbenchStatus({
                       <dd className="break-words">{value}</dd>
                     </div>
                   ))}
+                  <div
+                    className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3"
+                    data-testid="channel-proxy-evidence"
+                  >
+                    <dt className="text-muted-foreground">
+                      {t("channelWorkbench.evidence")}
+                    </dt>
+                    <dd className="break-words" aria-live="polite">
+                      {item.evidence.state === "completed" ? (
+                        <>
+                          <span className="block font-medium">
+                            {t(
+                              `channelWorkbench.evidenceCompleted.${item.evidence.transport}`,
+                            )}
+                          </span>
+                          <time
+                            className="mt-0.5 block text-xs text-muted-foreground"
+                            dateTime={new Date(
+                              item.evidence.completedAt,
+                            ).toISOString()}
+                          >
+                            {new Date(item.evidence.completedAt).toLocaleString(
+                              i18n.language,
+                            )}
+                          </time>
+                        </>
+                      ) : (
+                        t("channelWorkbench.evidenceUnknown")
+                      )}
+                    </dd>
+                  </div>
                 </dl>
                 {(item.app === "claude" || item.app === "codex") && (
                   <ChannelGenerationCheck

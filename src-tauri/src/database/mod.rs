@@ -54,7 +54,7 @@ use crate::error::AppError;
 use rusqlite::{hooks::Action, Connection};
 use serde::Serialize;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
 
@@ -88,15 +88,29 @@ pub(crate) use lock_conn;
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
-    verification_revision: Arc<AtomicU64>,
+    revisions: Arc<VerificationRevisions>,
 }
 
-fn register_db_change_hook(conn: &Connection, revision: Arc<AtomicU64>) {
+#[derive(Default)]
+struct VerificationRevisions {
+    generation: AtomicU64,
+    channel: AtomicU64,
+    updating_current_provider: AtomicBool,
+}
+
+fn register_db_change_hook(conn: &Connection) -> Arc<VerificationRevisions> {
+    let revisions = Arc::new(VerificationRevisions::default());
+    let observed = revisions.clone();
     conn.update_hook(Some(
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
                 if matches!(table, "providers" | "settings") {
-                    revision.fetch_add(1, Ordering::AcqRel);
+                    observed.generation.fetch_add(1, Ordering::AcqRel);
+                    if table != "providers"
+                        || !observed.updating_current_provider.load(Ordering::Acquire)
+                    {
+                        observed.channel.fetch_add(1, Ordering::AcqRel);
+                    }
                 }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
                 crate::services::s3_auto_sync::notify_db_changed(table);
@@ -104,16 +118,25 @@ fn register_db_change_hook(conn: &Connection, revision: Arc<AtomicU64>) {
             _ => {}
         },
     ));
+    revisions
 }
 
 impl Database {
     /// Conservative read-only revision for short-lived generation consent.
     /// It also rejects edit-then-restore changes between status observations.
     pub(crate) fn verification_revision(&self) -> u64 {
-        self.verification_revision.load(Ordering::Acquire)
+        self.revisions.generation.load(Ordering::Acquire)
     }
+
+    /// The saved configuration for one completed request is independent of
+    /// which provider is selected afterwards, including automatic failover.
+    pub(crate) fn channel_config_revision(&self) -> u64 {
+        self.revisions.channel.load(Ordering::Acquire)
+    }
+
     pub(crate) fn invalidate_verification_revision(&self) {
-        self.verification_revision.fetch_add(1, Ordering::AcqRel);
+        self.revisions.generation.fetch_add(1, Ordering::AcqRel);
+        self.revisions.channel.fetch_add(1, Ordering::AcqRel);
     }
 
     pub(crate) fn verification_listener_port(&self) -> Result<Option<u16>, AppError> {
@@ -150,12 +173,10 @@ impl Database {
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-        let verification_revision = Arc::new(AtomicU64::new(0));
-        register_db_change_hook(&conn, verification_revision.clone());
-
+        let revisions = register_db_change_hook(&conn);
         let db = Self {
             conn: Mutex::new(conn),
-            verification_revision,
+            revisions,
         };
         db.create_tables()?;
 
@@ -231,12 +252,10 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        let verification_revision = Arc::new(AtomicU64::new(0));
-        register_db_change_hook(&conn, verification_revision.clone());
-
+        let revisions = register_db_change_hook(&conn);
         let db = Self {
             conn: Mutex::new(conn),
-            verification_revision,
+            revisions,
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;

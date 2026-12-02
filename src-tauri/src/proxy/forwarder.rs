@@ -29,6 +29,7 @@ use super::{
 use crate::commands::{CodexOAuthState, CopilotAuthState, XaiOAuthState};
 use crate::proxy::providers::copilot_auth::CopilotAuthManager;
 use crate::proxy::providers::xai_oauth_auth::XaiOAuthManager;
+use crate::services::provider::codex_proxy_evidence::{ConfigurationProof, Observation};
 use crate::{
     app_config::AppType,
     provider::{LocalProxyRequestOverrides, Provider},
@@ -116,6 +117,7 @@ pub struct ForwardResult {
     /// 活跃连接 RAII guard：随响应一起流转到 response_processor / handle_claude_transform，
     /// 最终被 move 进流式 body future（或非流式响应作用域），覆盖整个响应生命周期。
     pub(crate) connection_guard: Option<ActiveConnectionGuard>,
+    pub(crate) configuration_proof: Option<ConfigurationProof>,
 }
 
 pub struct ForwardError {
@@ -1087,7 +1089,7 @@ impl RequestForwarder {
             };
 
             match forward_outcome {
-                Ok((response, claude_api_format, outbound_model)) => {
+                Ok(result) => {
                     // Success clears the last error; live waits belong to their requests.
                     {
                         let mut st = self.status.write().await;
@@ -1132,13 +1134,7 @@ impl RequestForwarder {
                         }
                     }
 
-                    return Ok(ForwardResult {
-                        response,
-                        provider: provider.clone(),
-                        claude_api_format,
-                        outbound_model,
-                        connection_guard: None,
-                    });
+                    return Ok(result);
                 }
                 Err(e) => {
                     if !can_replay {
@@ -1203,7 +1199,7 @@ impl RequestForwarder {
                                 )
                                 .await
                             {
-                                Ok((response, claude_api_format, outbound_model)) => {
+                                Ok(result) => {
                                     log::info!(
                                         "[{app_type_str}] [Media] Unsupported-image retry succeeded"
                                     );
@@ -1252,13 +1248,7 @@ impl RequestForwarder {
                                         }
                                     }
 
-                                    return Ok(ForwardResult {
-                                        response,
-                                        provider: provider.clone(),
-                                        claude_api_format,
-                                        outbound_model,
-                                        connection_guard: None,
-                                    });
+                                    return Ok(result);
                                 }
                                 Err(retry_err) => {
                                     log::warn!(
@@ -1354,7 +1344,7 @@ impl RequestForwarder {
                                     )
                                     .await
                                 {
-                                    Ok((response, claude_api_format, outbound_model)) => {
+                                    Ok(result) => {
                                         log::info!("[{app_type_str}] [RECT-002] 整流重试成功");
                                         self.record_success_result(
                                             &provider.id,
@@ -1405,13 +1395,7 @@ impl RequestForwarder {
                                             }
                                         }
 
-                                        return Ok(ForwardResult {
-                                            response,
-                                            provider: provider.clone(),
-                                            claude_api_format,
-                                            outbound_model,
-                                            connection_guard: None,
-                                        });
+                                        return Ok(result);
                                     }
                                     Err(retry_err) => {
                                         log::warn!(
@@ -1511,7 +1495,7 @@ impl RequestForwarder {
                                 )
                                 .await
                             {
-                                Ok((response, claude_api_format, outbound_model)) => {
+                                Ok(result) => {
                                     log::info!("[{app_type_str}] [RECT-011] budget 整流重试成功");
                                     self.record_success_result(
                                         &provider.id,
@@ -1557,13 +1541,7 @@ impl RequestForwarder {
                                         }
                                     }
 
-                                    return Ok(ForwardResult {
-                                        response,
-                                        provider: provider.clone(),
-                                        claude_api_format,
-                                        outbound_model,
-                                        connection_guard: None,
-                                    });
+                                    return Ok(result);
                                 }
                                 Err(retry_err) => {
                                     log::warn!(
@@ -1708,8 +1686,7 @@ impl RequestForwarder {
 
     /// 转发单个请求（使用适配器）
     ///
-    /// 成功时返回 `(response, claude_api_format, outbound_model)`，其中
-    /// `outbound_model` 是最终发往上游的模型名（所有映射/改写之后）。
+    /// 成功时返回实际尝试的上游响应与模型（所有映射/改写之后）。
     #[allow(clippy::too_many_arguments)]
     async fn forward(
         &self,
@@ -1721,7 +1698,7 @@ impl RequestForwarder {
         headers: &axum::http::HeaderMap,
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
-    ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
+    ) -> Result<ForwardResult, ProxyError> {
         // Scope overrides to the actual provider, including rectifier retries.
         // Never mutate the request's inherited policy when moving to a fallback.
         let settings = super::request_budget::overrides(provider);
@@ -1850,7 +1827,7 @@ impl RequestForwarder {
         headers: &axum::http::HeaderMap,
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
-    ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
+    ) -> Result<ForwardResult, ProxyError> {
         if let Some(budget) = extensions.get::<super::request_budget::RecoveryBudget>() {
             budget.check()?;
         }
@@ -3126,13 +3103,24 @@ impl RequestForwarder {
         }
 
         // 发送请求
+        let mut configuration_proof = None;
         let response = if is_socks_proxy || !preserve_exact_header_case {
             // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
             // 连接池，避免 raw TCP/TLS path 每次请求都重新握手。SOCKS5 也只能走 reqwest。
             log::debug!(
                 "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
             );
-            let client = super::http_client::get();
+            let (client, client_revision) = super::http_client::get_with_revision();
+            let observation = if !needs_transform
+                && !codex_responses_to_chat
+                && !codex_responses_to_anthropic
+                && !codex_official_auth_passthrough
+                && !is_full_url
+            {
+                extensions.get::<Observation>().zip(client_revision)
+            } else {
+                None
+            };
             let mut request = client.request(method.clone(), &url);
             if request_is_streaming {
                 // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
@@ -3147,7 +3135,14 @@ impl RequestForwarder {
             if let Some(trace) = trace {
                 trace.send(outbound_model.as_deref());
             }
-            let send = request.body(body_bytes).send();
+            let send = async {
+                let send = request.body(body_bytes).send();
+                if observation.is_some() {
+                    super::http_client::observe_redirect(send).await
+                } else {
+                    (send.await, false)
+                }
+            };
             let send_result = if request_is_streaming {
                 let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
                     timeout
@@ -3165,7 +3160,24 @@ impl RequestForwarder {
             } else {
                 send.await
             };
+            let (send_result, redirected) = send_result;
             let reqwest_resp = send_result.map_err(map_reqwest_send_error)?;
+            if let Some((observation, revision)) = observation {
+                if reqwest_resp.status() == http::StatusCode::OK
+                    && !redirected
+                    && url::Url::parse(&url).as_ref() == Ok(reqwest_resp.url())
+                {
+                    // Prove the wire parameters without reading the database
+                    // on the forwarding path. The workbench compares the saved side.
+                    configuration_proof = observation.bind_attempt(
+                        provider,
+                        reqwest_resp.url(),
+                        filtered_body.get("model").and_then(Value::as_str),
+                        &ordered_headers,
+                        revision,
+                    );
+                }
+            }
             ProxyResponse::Reqwest(reqwest_resp)
         } else {
             // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
@@ -3246,7 +3258,14 @@ impl RequestForwarder {
             self.router
                 .clear_cooldown_after_success(&provider.id, app_type.as_str(), cooldown_epoch)
                 .await;
-            Ok((response, resolved_claude_api_format, outbound_model))
+            Ok(ForwardResult {
+                response,
+                provider: provider.clone(),
+                claude_api_format: resolved_claude_api_format,
+                outbound_model,
+                connection_guard: None,
+                configuration_proof,
+            })
         } else {
             let status_code = status.as_u16();
             // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何

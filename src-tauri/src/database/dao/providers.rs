@@ -455,17 +455,24 @@ impl Database {
             .transaction()
             .map_err(|e| AppError::Database(e.to_string()))?;
 
-        tx.execute(
-            "UPDATE providers SET is_current = 0 WHERE app_type = ?1",
-            params![app_type],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        tx.execute(
-            "UPDATE providers SET is_current = 1 WHERE id = ?1 AND app_type = ?2",
-            params![id, app_type],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        // Hold the connection lock throughout these two selection-only writes.
+        // All other writes, including editing and restoring channels, still
+        // invalidate evidence for the saved configuration.
+        let updating = &self.revisions.updating_current_provider;
+        use std::sync::atomic::Ordering;
+        updating.store(true, Ordering::Release);
+        let updated = (|| {
+            tx.execute(
+                "UPDATE providers SET is_current = 0 WHERE app_type = ?1",
+                params![app_type],
+            )?;
+            tx.execute(
+                "UPDATE providers SET is_current = 1 WHERE id = ?1 AND app_type = ?2",
+                params![id, app_type],
+            )
+        })();
+        updating.store(false, Ordering::Release);
+        updated.map_err(|e| AppError::Database(e.to_string()))?;
 
         tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())
