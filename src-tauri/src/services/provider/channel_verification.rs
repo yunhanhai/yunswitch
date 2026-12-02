@@ -10,10 +10,10 @@ use crate::proxy::providers::{
 };
 use crate::store::AppState;
 use futures::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -25,6 +25,24 @@ const PREVIEW_TTL: Duration = Duration::from_secs(5 * 60);
 const EVIDENCE_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_RECORDS: usize = 64;
 const MAX_RUNNING: usize = 4;
+
+mod stream;
+use stream::read_stream;
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VerificationMode {
+    #[default]
+    Text,
+    Stream,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamObservation {
+    pub first_text_ms: Option<u64>,
+    pub terminal: Option<&'static str>,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +56,7 @@ pub struct GenerationPlan {
     pub max_output_tokens: u32,
     pub timeout_seconds: u64,
     pub expires_at: i64,
+    pub mode: VerificationMode,
 }
 
 #[derive(Clone, Serialize)]
@@ -52,6 +71,8 @@ pub struct VerificationResult {
     pub elapsed_ms: u64,
     pub outcome: &'static str,
     pub http_status: Option<u16>,
+    pub mode: VerificationMode,
+    pub stream: Option<StreamObservation>,
 }
 
 #[derive(Clone, Serialize)]
@@ -61,6 +82,7 @@ pub struct VerificationEvidence {
     pub available: bool,
     pub reason: Option<&'static str>,
     pub result: Option<VerificationResult>,
+    pub progress: Option<StreamObservation>,
 }
 
 struct Prepared {
@@ -73,6 +95,9 @@ struct Running {
     channel_id: String,
     app: String,
     cancellation: CancellationToken,
+    mode: VerificationMode,
+    observation: Arc<Mutex<StreamObservation>>,
+    fingerprint: String,
 }
 struct Finished {
     channel_id: String,
@@ -310,6 +335,7 @@ impl ChannelVerificationStore {
         id: &str,
         app: &str,
         fingerprint: Result<&str, &AppError>,
+        mode: VerificationMode,
     ) -> VerificationEvidence {
         let Ok(mut records) = self.0.lock() else {
             return VerificationEvidence {
@@ -317,27 +343,38 @@ impl ChannelVerificationStore {
                 available: false,
                 reason: Some("unavailable"),
                 result: None,
+                progress: None,
             };
         };
         prune(&mut records);
         let available = fingerprint.is_ok();
-        if records
+        if let Some(record) = records
             .running
             .values()
-            .any(|r| r.channel_id == id && r.app == app)
+            .find(|r| r.channel_id == id && r.app == app && r.mode == mode)
         {
+            let valid = fingerprint.is_ok_and(|value| value == record.fingerprint);
             return VerificationEvidence {
                 state: "running",
                 available,
-                reason: None,
+                reason: if valid {
+                    None
+                } else {
+                    Some("configurationChanged")
+                },
                 result: None,
+                progress: if valid && mode == VerificationMode::Stream {
+                    record.observation.lock().ok().map(|value| value.clone())
+                } else {
+                    None
+                },
             };
         }
         if let Some(record) = records
             .finished
             .iter_mut()
             .rev()
-            .find(|r| r.channel_id == id && r.app == app)
+            .find(|r| r.channel_id == id && r.app == app && r.result.mode == mode)
         {
             record.valid &= fingerprint.is_ok_and(|value| value == record.fingerprint);
             return VerificationEvidence {
@@ -349,6 +386,7 @@ impl ChannelVerificationStore {
                     Some("configurationChanged")
                 },
                 result: Some(record.result.clone()),
+                progress: None,
             };
         }
         VerificationEvidence {
@@ -356,15 +394,36 @@ impl ChannelVerificationStore {
             available,
             reason: if available { None } else { Some("unsupported") },
             result: None,
+            progress: None,
         }
     }
 }
 
 pub(super) fn evidence(state: &AppState, id: &str, app: &str) -> VerificationEvidence {
-    let target = target(state, id, app);
-    state
-        .channel_verifications
-        .evidence(id, app, target.as_ref().map(|t| t.fingerprint.as_str()))
+    mode_evidence(state, id, app, VerificationMode::Text)
+}
+
+pub(super) fn stream_evidence(state: &AppState, id: &str, app: &str) -> VerificationEvidence {
+    mode_evidence(state, id, app, VerificationMode::Stream)
+}
+
+fn mode_evidence(
+    state: &AppState,
+    id: &str,
+    app: &str,
+    mode: VerificationMode,
+) -> VerificationEvidence {
+    let resolved = if mode == VerificationMode::Stream && app != "codex" {
+        Err(error("unsupported"))
+    } else {
+        target(state, id, app)
+    };
+    state.channel_verifications.evidence(
+        id,
+        app,
+        resolved.as_ref().map(|target| target.fingerprint.as_str()),
+        mode,
+    )
 }
 
 impl ProviderService {
@@ -373,6 +432,18 @@ impl ProviderService {
         id: &str,
         app: &str,
     ) -> Result<GenerationPlan, AppError> {
+        Self::preview_channel_verification(state, id, app, VerificationMode::Text)
+    }
+
+    pub fn preview_channel_verification(
+        state: &AppState,
+        id: &str,
+        app: &str,
+        mode: VerificationMode,
+    ) -> Result<GenerationPlan, AppError> {
+        if mode == VerificationMode::Stream && app != "codex" {
+            return Err(error("unsupported"));
+        }
         let _lock = futures::executor::block_on(state.proxy_service.lock_switch_for_app(app));
         let target = target(state, id, app)?;
         let plan = GenerationPlan {
@@ -385,6 +456,7 @@ impl ProviderService {
             max_output_tokens: MAX_OUTPUT_TOKENS,
             timeout_seconds: TIMEOUT_SECS,
             expires_at: chrono::Utc::now().timestamp_millis() + PREVIEW_TTL.as_millis() as i64,
+            mode,
         };
         let mut records = state
             .channel_verifications
@@ -433,6 +505,7 @@ impl ProviderService {
         // Claim the one-use confirmation before resolving secrets. A duplicate
         // invoke, even after a lost reply, cannot submit the same test again.
         let cancellation = CancellationToken::new();
+        let observation = Arc::new(Mutex::new(StreamObservation::default()));
         let prepared = {
             let mut records = state
                 .channel_verifications
@@ -458,6 +531,9 @@ impl ProviderService {
                     channel_id: prepared.channel_id.clone(),
                     app: prepared.plan.app.clone(),
                     cancellation: cancellation.clone(),
+                    mode: prepared.plan.mode,
+                    observation: observation.clone(),
+                    fingerprint: prepared.fingerprint.clone(),
                 },
             );
             prepared
@@ -473,11 +549,12 @@ impl ProviderService {
         };
         let started_at = chrono::Utc::now().timestamp_millis();
         let started = Instant::now();
-        let (outcome, http_status) = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => ("cancelled", None),
-            result = tokio::time::timeout(Duration::from_secs(TIMEOUT_SECS), send_once(state, &target)) => result.unwrap_or(("timeout", None)),
-        };
+        let (outcome, http_status) = await_check(
+            &cancellation,
+            Duration::from_secs(TIMEOUT_SECS),
+            send_once(state, &target, prepared.plan.mode, &observation, started),
+        )
+        .await;
         let result = VerificationResult {
             id: id.into(),
             app: prepared.plan.app.clone(),
@@ -488,6 +565,12 @@ impl ProviderService {
             elapsed_ms: started.elapsed().as_millis() as u64,
             outcome,
             http_status,
+            mode: prepared.plan.mode,
+            stream: if prepared.plan.mode == VerificationMode::Stream {
+                observation.lock().ok().map(|value| value.clone())
+            } else {
+                None
+            },
         };
         let current = self::target(state, &prepared.channel_id, &prepared.plan.app);
         let valid = current
@@ -499,9 +582,11 @@ impl ProviderService {
             .lock()
             .map_err(|_| error("unavailable"))?;
         records.running.remove(id);
-        records
-            .finished
-            .retain(|r| r.channel_id != prepared.channel_id || r.app != prepared.plan.app);
+        records.finished.retain(|r| {
+            r.channel_id != prepared.channel_id
+                || r.app != prepared.plan.app
+                || r.result.mode != prepared.plan.mode
+        });
         records.finished.push_back(Finished {
             channel_id: prepared.channel_id,
             app: prepared.plan.app,
@@ -515,7 +600,25 @@ impl ProviderService {
     }
 }
 
-async fn send_once(state: &AppState, target: &Target) -> (&'static str, Option<u16>) {
+async fn await_check(
+    cancellation: &CancellationToken,
+    timeout: Duration,
+    send: impl std::future::Future<Output = (&'static str, Option<u16>)>,
+) -> (&'static str, Option<u16>) {
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => ("cancelled", None),
+        result = tokio::time::timeout(timeout, send) => result.unwrap_or(("timeout", None)),
+    }
+}
+
+async fn send_once(
+    state: &AppState,
+    target: &Target,
+    mode: VerificationMode,
+    observation: &Mutex<StreamObservation>,
+    started: Instant,
+) -> (&'static str, Option<u16>) {
     let active = state.proxy_service.get_status().await;
     let Ok(active) = active else {
         return ("configurationChanged", None);
@@ -539,16 +642,23 @@ async fn send_once(state: &AppState, target: &Target) -> (&'static str, Option<u
     let body = if target.app == AppType::Claude {
         json!({"model":target.model, "messages":[{"role":"user","content":PROMPT}],"max_tokens":MAX_OUTPUT_TOKENS,"stream":false})
     } else {
-        json!({"model":target.model,"input":[{"role":"user","content":[{"type":"input_text","text":PROMPT}]}],"max_output_tokens":MAX_OUTPUT_TOKENS,"stream":false,"store":false})
+        json!({"model":target.model,"input":[{"role":"user","content":[{"type":"input_text","text":PROMPT}]}],"max_output_tokens":MAX_OUTPUT_TOKENS,"stream":mode == VerificationMode::Stream,"store":false})
     };
     if state.db.verification_revision() != target.revision
         || crate::proxy::http_client::get_current_proxy_url() != target.outbound_proxy
     {
         return ("configurationChanged", None);
     }
+    let mut headers = target.headers.clone();
+    if mode == VerificationMode::Stream {
+        headers.insert(
+            "accept",
+            reqwest::header::HeaderValue::from_static("text/event-stream"),
+        );
+    }
     let response = client
         .post(target.url.clone())
-        .headers(target.headers.clone())
+        .headers(headers)
         .json(&body)
         .send()
         .await;
@@ -589,6 +699,24 @@ async fn send_once(state: &AppState, target: &Target) -> (&'static str, Option<u
         .is_some_and(|len| len > MAX_BODY as u64)
     {
         return ("tooLarge", Some(status));
+    }
+    if mode == VerificationMode::Stream {
+        if !response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+            })
+        {
+            return ("unconfirmed", Some(status));
+        }
+        return (
+            read_stream(response, observation, started).await,
+            Some(status),
+        );
     }
     let mut buffer = Vec::new();
     let mut stream = response.bytes_stream();
@@ -1039,6 +1167,8 @@ mod tests {
                     elapsed_ms: 1,
                     outcome: "succeeded",
                     http_status: Some(200),
+                    mode: VerificationMode::Text,
+                    stream: None,
                 },
             });
         }
@@ -1078,6 +1208,226 @@ mod tests {
             assert!(runtime()
                 .block_on(ProviderService::run_channel_generation(state, &plan.id))
                 .is_err());
+        });
+    }
+
+    fn stream_frame(value: Value) -> String {
+        format!(
+            "event: {}\r\ndata: {value}\r\n\r\n",
+            value["type"].as_str().unwrap()
+        )
+    }
+    fn stream_prefix() -> String {
+        [
+            json!({"type":"response.created","response":{"id":"synthetic-stream","object":"response","status":"in_progress"}}),
+            json!({"type":"response.output_item.added","output_index":0,"item":{"id":"synthetic-text","type":"message","role":"assistant"}}),
+            json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"synthetic-text","delta":"synthetic-private-流式"}),
+        ].into_iter().map(stream_frame).collect()
+    }
+    fn stream_terminal() -> String {
+        let mut completed = response("codex");
+        completed["id"] = "synthetic-stream".into();
+        completed["output"][0]["id"] = "synthetic-text".into();
+        stream_frame(json!({"type":"response.completed","response":completed}))
+    }
+    async fn stream_upstream(
+        scenario: &'static str,
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        let router=axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let count=count.clone();async move {
+                count.fetch_add(1,Ordering::SeqCst);
+                let body:Value=serde_json::from_slice(&axum::body::to_bytes(request.into_body(),MAX_BODY).await.unwrap()).unwrap();
+                assert_eq!(body["stream"],true);assert_eq!(body["store"],false);assert_eq!(body["max_output_tokens"],64);
+                assert!(body.get("tools").is_none());assert!(body.get("previous_response_id").is_none());
+                assert!(body.to_string().contains(PROMPT));
+                let stream=async_stream::stream! {
+                    yield Ok::<_,std::io::Error>(axum::body::Bytes::from(stream_prefix()));
+                    match scenario {
+                        "success"=> {yield Ok(axum::body::Bytes::from(stream_terminal()));std::future::pending::<()>().await;}
+                        "wait"=>std::future::pending::<()>().await,
+                        "large"=>yield Ok(axum::body::Bytes::from(vec![b'x';MAX_BODY+1])),
+                        "error"=>yield Ok(axum::body::Bytes::from(stream_frame(json!({"type":"error","message":"synthetic-private-error"})))),
+                        _=>{}
+                    }
+                };
+                axum::http::Response::builder().header("content-type","text/event-stream; charset=utf-8").body(axum::body::Body::from_stream(stream)).unwrap()
+            }
+        });
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (format!("http://{address}"), hits, task)
+    }
+
+    #[test]
+    #[serial]
+    fn stream_single_send_confirmation_scope_cancellation_and_config_invalidation() {
+        isolated(|state| {
+            runtime().block_on(async {
+                let (base, hits, server) = stream_upstream("wait").await;
+                let mut channel = channel(&base);
+                seed(state, &channel);
+                assert!(ProviderService::preview_channel_verification(
+                    state,
+                    &channel.id,
+                    "claude",
+                    VerificationMode::Stream
+                )
+                .is_err());
+                let cancelled = ProviderService::preview_channel_verification(
+                    state,
+                    &channel.id,
+                    "codex",
+                    VerificationMode::Stream,
+                )
+                .unwrap();
+                assert!(matches!(cancelled.mode, VerificationMode::Stream));
+                ProviderService::cancel_channel_generation(state, &cancelled.id).unwrap();
+                assert!(
+                    ProviderService::run_channel_generation(state, &cancelled.id)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(hits.load(Ordering::SeqCst), 0);
+                let stale = ProviderService::preview_channel_verification(
+                    state,
+                    &channel.id,
+                    "codex",
+                    VerificationMode::Stream,
+                )
+                .unwrap();
+                channel.api_key = "fake-rotated-stream-key".into();
+                seed(state, &channel);
+                assert!(ProviderService::run_channel_generation(state, &stale.id)
+                    .await
+                    .is_err());
+                assert_eq!(hits.load(Ordering::SeqCst), 0);
+                let plan = ProviderService::preview_channel_verification(
+                    state,
+                    &channel.id,
+                    "codex",
+                    VerificationMode::Stream,
+                )
+                .unwrap();
+                let run = ProviderService::run_channel_generation(state, &plan.id);
+                tokio::pin!(run);
+                let cancel = async {
+                    tokio::time::timeout(Duration::from_secs(4), async {
+                        loop {
+                            let observed = stream_evidence(state, &channel.id, "codex");
+                            if observed
+                                .progress
+                                .as_ref()
+                                .is_some_and(|p| p.first_text_ms.is_some())
+                            {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert!(ProviderService::run_channel_generation(state, &plan.id)
+                        .await
+                        .is_err());
+                    assert_eq!(evidence(state, &channel.id, "codex").state, "unknown");
+                    channel.models.codex.as_mut().unwrap().model =
+                        Some("changed-while-running".into());
+                    seed(state, &channel);
+                    let changed = stream_evidence(state, &channel.id, "codex");
+                    assert_eq!(changed.reason, Some("configurationChanged"));
+                    assert!(changed.progress.is_none());
+                    ProviderService::cancel_channel_generation(state, &plan.id).unwrap();
+                };
+                let (result, ()) = tokio::join!(run, cancel);
+                let result = result.unwrap();
+                assert_eq!(result.outcome, "cancelled");
+                assert!(result.stream.unwrap().first_text_ms.is_some());
+                assert_eq!(hits.load(Ordering::SeqCst), 1);
+                assert_eq!(stream_evidence(state, &channel.id, "codex").state, "stale");
+                channel.models.codex.as_mut().unwrap().model = Some("changed-stream-model".into());
+                seed(state, &channel);
+                assert_eq!(stream_evidence(state, &channel.id, "codex").state, "stale");
+                server.abort();
+            })
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn stream_total_timeout_preserves_first_text_without_replay() {
+        isolated(|state| {
+            runtime().block_on(async {
+                let (base, hits, server) = stream_upstream("wait").await;
+                let channel = channel(&base);
+                seed(state, &channel);
+                let resolved = target(state, &channel.id, "codex").unwrap();
+                let progress = Mutex::new(StreamObservation::default());
+                let cancelled = CancellationToken::new();
+                let (outcome, _) = await_check(
+                    &cancelled,
+                    Duration::from_secs(2),
+                    send_once(
+                        state,
+                        &resolved,
+                        VerificationMode::Stream,
+                        &progress,
+                        Instant::now(),
+                    ),
+                )
+                .await;
+                assert_eq!(outcome, "timeout");
+                assert!(progress.lock().unwrap().first_text_ms.is_some());
+                assert_eq!(progress.lock().unwrap().terminal, None);
+                assert_eq!(hits.load(Ordering::SeqCst), 1);
+                server.abort();
+            })
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn stream_terminal_stops_without_eof_but_partial_errors_and_oversize_never_succeed() {
+        isolated(|state| {
+            runtime().block_on(async {
+                for (scenario, expected) in [
+                    ("success", "succeeded"),
+                    ("eof", "unconfirmed"),
+                    ("error", "upstreamError"),
+                    ("large", "tooLarge"),
+                ] {
+                    let (base, hits, server) = stream_upstream(scenario).await;
+                    let channel = channel(&base);
+                    seed(state, &channel);
+                    let plan = ProviderService::preview_channel_verification(
+                        state,
+                        &channel.id,
+                        "codex",
+                        VerificationMode::Stream,
+                    )
+                    .unwrap();
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(4),
+                        ProviderService::run_channel_generation(state, &plan.id),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(result.outcome, expected, "{scenario}");
+                    assert_eq!(hits.load(Ordering::SeqCst), 1);
+                    assert!(!serde_json::to_string(&result)
+                        .unwrap()
+                        .contains("synthetic-private"));
+                    if scenario != "large" {
+                        assert!(result.stream.unwrap().first_text_ms.is_some());
+                    }
+                    server.abort();
+                }
+            })
         });
     }
 }

@@ -109,7 +109,8 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 pub struct ProviderService;
 
 pub use channel_verification::{
-    ChannelVerificationStore, GenerationPlan, VerificationEvidence, VerificationResult,
+    ChannelVerificationStore, GenerationPlan, VerificationEvidence, VerificationMode,
+    VerificationResult,
 };
 pub use channel_workbench::{ChannelChangePreview, ChannelStatus};
 pub use linking::{

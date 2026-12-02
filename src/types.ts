@@ -623,6 +623,7 @@ export interface ChannelStatus {
     takeover: boolean | null;
     evidence: "unknown";
     generation?: VerificationEvidence;
+    streamGeneration?: VerificationEvidence;
   }[];
 }
 
@@ -636,6 +637,12 @@ export interface GenerationPlan {
   maxOutputTokens: number;
   timeoutSeconds: number;
   expiresAt: number;
+  mode?: "text" | "stream";
+}
+
+export interface StreamObservation {
+  firstTextMs: number | null;
+  terminal: string | null;
 }
 
 export interface VerificationResult {
@@ -648,6 +655,8 @@ export interface VerificationResult {
   elapsedMs: number;
   outcome: string;
   httpStatus: number | null;
+  mode?: "text" | "stream";
+  stream?: StreamObservation | null;
 }
 
 export interface VerificationEvidence {
@@ -655,6 +664,7 @@ export interface VerificationEvidence {
   available: boolean;
   reason: string | null;
   result: VerificationResult | null;
+  progress?: StreamObservation | null;
 }
 
 export interface UniversalProviderConnections {

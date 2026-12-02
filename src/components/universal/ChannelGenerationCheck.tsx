@@ -20,6 +20,7 @@ export function ChannelGenerationCheck({
   disabled,
   onRefresh,
   onBusyChange,
+  mode = "text",
 }: {
   channelId: string;
   app: string;
@@ -27,6 +28,7 @@ export function ChannelGenerationCheck({
   disabled?: boolean;
   onRefresh: () => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
+  mode?: "text" | "stream";
 }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -62,6 +64,24 @@ export function ChannelGenerationCheck({
     );
     return () => window.clearTimeout(timer);
   }, [plan, stage]);
+  useEffect(() => {
+    if (mode !== "stream" || !running.current) return;
+    let pending = false;
+    const poll = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        await onRefresh();
+      } catch {
+        /* The status section owns the safe refresh error. */
+      } finally {
+        pending = false;
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 500);
+    return () => window.clearInterval(timer);
+  }, [mode, onRefresh, stage]);
   const prepare = async () => {
     if (running.current || stage === "previewing") return;
     const request = ++generation.current;
@@ -71,10 +91,20 @@ export function ChannelGenerationCheck({
     setExpired(false);
     setStage("previewing");
     try {
-      const next = await universalProvidersApi.previewGeneration(
-        channelId,
-        app,
-      );
+      const next =
+        mode === "stream"
+          ? await universalProvidersApi.previewGeneration(
+              channelId,
+              app,
+              "stream",
+            )
+          : await universalProvidersApi.previewGeneration(channelId, app);
+      if ((next.mode ?? "text") !== mode || next.app !== app) {
+        void universalProvidersApi
+          .cancelGeneration(next.id)
+          .catch(() => undefined);
+        throw new Error("verification scope changed");
+      }
       if (request !== generation.current) {
         void universalProvidersApi
           .cancelGeneration(next.id)
@@ -136,11 +166,25 @@ export function ChannelGenerationCheck({
     }
   };
   const result = evidence?.result;
+  const stream = result?.stream ?? evidence?.progress;
+  const runningConfigurationChanged =
+    evidence?.state === "running" && evidence.reason === "configurationChanged";
+  const scopeKey =
+    mode === "stream"
+      ? "channelGeneration.streamScope"
+      : "channelGeneration.scope";
   const unavailable = evidence && !evidence.available;
   return (
-    <div className="space-y-2 border-t pt-3" data-generation-app={app}>
+    <div
+      className="space-y-2 border-t pt-3"
+      data-generation-app={mode === "stream" ? `${app}-stream` : app}
+    >
       <p className="text-sm font-medium">
-        {t("channelGeneration.evidenceTitle")}
+        {t(
+          mode === "stream"
+            ? "channelGeneration.streamTitle"
+            : "channelGeneration.evidenceTitle",
+        )}
       </p>
       {result ? (
         <div
@@ -167,18 +211,42 @@ export function ChannelGenerationCheck({
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">
-          {t(
-            evidence?.state === "running"
-              ? "channelGeneration.running"
-              : "channelGeneration.unknown",
-          )}
+          {runningConfigurationChanged
+            ? t("channelGeneration.runningConfigurationChanged")
+            : t(
+                evidence?.state === "running"
+                  ? "channelGeneration.running"
+                  : "channelGeneration.unknown",
+              )}
         </p>
       )}
-      {result && (
-        <p className="text-xs text-muted-foreground">
-          {t("channelGeneration.scope")}
-        </p>
+      {mode === "stream" && stream && (
+        <dl
+          className="space-y-1 text-xs text-muted-foreground"
+          data-testid="generation-stream-observation"
+        >
+          <div>
+            <dt className="inline">{t("channelGeneration.firstText")}: </dt>
+            <dd className="inline">
+              {stream.firstTextMs === null
+                ? t("channelGeneration.notObserved")
+                : t("channelGeneration.firstTextTime", {
+                    ms: stream.firstTextMs,
+                  })}
+            </dd>
+          </div>
+          <div>
+            <dt className="inline">{t("channelGeneration.terminal")}: </dt>
+            <dd className="inline">
+              {t(
+                `channelGeneration.terminals.${stream.terminal ?? "unknown"}`,
+                { defaultValue: t("channelGeneration.notObserved") },
+              )}
+            </dd>
+          </div>
+        </dl>
       )}
+      {result && <p className="text-xs text-muted-foreground">{t(scopeKey)}</p>}
       {unavailable && (
         <p className="text-xs text-muted-foreground">
           {t("channelGeneration.unsupported")}
@@ -190,10 +258,14 @@ export function ChannelGenerationCheck({
         disabled={
           disabled || busy || unavailable || evidence?.state === "running"
         }
-        data-testid={`generation-prepare-${app}`}
+        data-testid={`generation-prepare-${app}${mode === "stream" ? "-stream" : ""}`}
         onClick={() => void prepare()}
       >
-        {t("channelGeneration.prepare")}
+        {t(
+          mode === "stream"
+            ? "channelGeneration.prepareStream"
+            : "channelGeneration.prepare",
+        )}
       </Button>
       <Dialog
         open={open}
@@ -207,14 +279,20 @@ export function ChannelGenerationCheck({
           onEscapeKeyDown={(event) => {
             if (running.current) event.preventDefault();
           }}
+          onInteractOutside={(event) => {
+            if (running.current) event.preventDefault();
+          }}
         >
           <DialogHeader>
             <DialogTitle>
-              {t("channelGeneration.title", { app: t(`apps.${app}`) })}
+              {t(
+                mode === "stream"
+                  ? "channelGeneration.streamDialogTitle"
+                  : "channelGeneration.title",
+                { app: t(`apps.${app}`) },
+              )}
             </DialogTitle>
-            <DialogDescription>
-              {t("channelGeneration.scope")}
-            </DialogDescription>
+            <DialogDescription>{t(scopeKey)}</DialogDescription>
           </DialogHeader>
           <div
             className="min-h-0 space-y-4 overflow-y-auto px-6 py-4"
@@ -266,10 +344,15 @@ export function ChannelGenerationCheck({
                   </pre>
                 </div>
                 <p className="text-sm">
-                  {t("channelGeneration.limits", {
-                    tokens: plan.maxOutputTokens,
-                    seconds: plan.timeoutSeconds,
-                  })}
+                  {t(
+                    mode === "stream"
+                      ? "channelGeneration.streamLimits"
+                      : "channelGeneration.limits",
+                    {
+                      tokens: plan.maxOutputTokens,
+                      seconds: plan.timeoutSeconds,
+                    },
+                  )}
                 </p>
                 <p className="text-sm">{t("channelGeneration.cost")}</p>
                 <p className="text-sm text-muted-foreground">
@@ -296,6 +379,17 @@ export function ChannelGenerationCheck({
                     ? "channelGeneration.cancelling"
                     : "channelGeneration.running",
                 )}
+              </p>
+            )}
+            {running.current && mode === "stream" && (
+              <p className="text-sm text-muted-foreground" role="status">
+                {runningConfigurationChanged
+                  ? t("channelGeneration.runningConfigurationChanged")
+                  : evidence?.progress?.firstTextMs == null
+                    ? t("channelGeneration.waitingText")
+                    : t("channelGeneration.observedTextWaiting", {
+                        ms: evidence?.progress?.firstTextMs,
+                      })}
               </p>
             )}
           </div>

@@ -1,5 +1,7 @@
 # 项目来源、版本与维护计划
 
+当前开发源码已实现 Codex 原生 Responses 流式文本验证。界面显示首段耗时与协议终态，干净 Windows runner 上的便携版与 `.8` 升级 MSI 共 272 项通过。公开 `.9` 仍对应此前发布。[使用与验收记录](CODEX-STREAM-VERIFICATION.md)
+
 当前源码已实现[用户显式发起的最小上游生成验证](CHANNEL-GENERATION-VERIFICATION.md)，建立有范围、时间和配置绑定的结果；与既有[接入工作台](CHANNEL-WORKBENCH.md)连续使用。完整跨平台源码 CI 前端 1206 项、干净 Windows 便携/升级 MSI 260 项通过，公开 `.9` 附件保持不变。源码、真实包与公开发布状态分别记录。
 
 ## 项目定位

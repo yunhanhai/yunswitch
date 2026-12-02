@@ -53,7 +53,7 @@ beforeEach(() => {
   vi.mocked(universalProvidersApi.runGeneration).mockResolvedValue(result);
   vi.mocked(universalProvidersApi.cancelGeneration).mockResolvedValue();
 });
-function start(evidence?: VerificationEvidence) {
+function start(evidence?: VerificationEvidence, mode?: "stream") {
   const refresh = vi.fn().mockResolvedValue(undefined);
   const busy = vi.fn();
   const props = {
@@ -62,6 +62,7 @@ function start(evidence?: VerificationEvidence) {
     evidence,
     onRefresh: refresh,
     onBusyChange: busy,
+    mode,
   };
   return {
     ...render(<ChannelGenerationCheck {...props} />),
@@ -191,5 +192,94 @@ describe("explicit channel generation check", () => {
     expect(
       screen.getByText(zh.channelGeneration.unsupported),
     ).toBeInTheDocument();
+  });
+  it("binds streaming confirmation to its mode and preserves first text after cancellation", async () => {
+    vi.mocked(universalProvidersApi.previewGeneration).mockResolvedValue({
+      ...plan(),
+      mode: "stream",
+    });
+    let finish!: (r: VerificationResult) => void;
+    vi.mocked(universalProvidersApi.runGeneration).mockImplementation(
+      () =>
+        new Promise((done) => {
+          finish = done;
+        }),
+    );
+    const { rerender, props } = start(undefined, "stream");
+    fireEvent.click(screen.getByTestId("generation-prepare-codex-stream"));
+    await screen.findByTestId("generation-send");
+    expect(universalProvidersApi.previewGeneration).toHaveBeenCalledWith(
+      "synthetic-channel",
+      "codex",
+      "stream",
+    );
+    expect(
+      screen.getByText(zh.channelGeneration.streamScope),
+    ).toBeInTheDocument();
+    expect(universalProvidersApi.runGeneration).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("generation-send"));
+    rerender(
+      <ChannelGenerationCheck
+        {...props}
+        evidence={{
+          state: "running",
+          available: true,
+          reason: null,
+          result: null,
+          progress: { firstTextMs: 42, terminal: null },
+        }}
+      />,
+    );
+    expect(
+      screen.getByText(
+        zh.channelGeneration.observedTextWaiting.replace("{{ms}}", "42"),
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: zh.channelGeneration.cancel }),
+    );
+    await act(async () =>
+      finish({
+        ...result,
+        mode: "stream",
+        outcome: "cancelled",
+        httpStatus: null,
+        stream: { firstTextMs: 42, terminal: null },
+      }),
+    );
+    rerender(
+      <ChannelGenerationCheck
+        {...props}
+        evidence={{
+          state: "current",
+          available: true,
+          reason: null,
+          result: {
+            ...result,
+            mode: "stream",
+            outcome: "cancelled",
+            httpStatus: null,
+            stream: { firstTextMs: 42, terminal: null },
+          },
+        }}
+      />,
+    );
+    expect(
+      screen.getByTestId("generation-stream-observation"),
+    ).toHaveTextContent("42");
+    expect(
+      screen.getByText(new RegExp(zh.channelGeneration.outcomes.cancelled)),
+    ).toBeInTheDocument();
+    expect(universalProvidersApi.runGeneration).toHaveBeenCalledOnce();
+  });
+  it("rejects a plan for a different verification scope without sending", async () => {
+    start(undefined, "stream");
+    fireEvent.click(screen.getByTestId("generation-prepare-codex-stream"));
+    await screen.findByRole("alert");
+    expect(universalProvidersApi.cancelGeneration).toHaveBeenCalledWith(
+      plan().id,
+    );
+    expect(universalProvidersApi.runGeneration).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("generation-send")).not.toBeInTheDocument();
   });
 });

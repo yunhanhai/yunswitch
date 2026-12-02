@@ -3841,6 +3841,25 @@
       "configurationChanged": "傳送前設定已變更"
     },
     "trafficUnknown": "客戶端真實請求：未知",
-    "route": "僅使用應用程式內明確設定的出站代理，未設定時直接連接，不繼承系統代理。"
+    "route": "僅使用應用程式內明確設定的出站代理，未設定時直接連接，不繼承系統代理。",
+    "runningConfigurationChanged": "設定已變更；舊驗證仍在結束中，目前設定的首段與終態未知。",
+    "streamTitle": "Codex 上游串流驗證",
+    "prepareStream": "驗證串流…",
+    "streamDialogTitle": "驗證 {{app}} 的上游串流文字",
+    "streamScope": "只驗證 YunSwitch 使用已儲存連線和模型、固定測試參數直連上游的原生 Responses 串流文字；不驗證用戶端載入、代理路由、工具、長工作階段、跨協定及其他進階選項。",
+    "streamLimits": "原生 Responses 串流文字，最多 {{tokens}} 個輸出 token，總等待最長 {{seconds}} 秒；只傳送一次，不自動重試或切換渠道。只有首段文字或 HTTP 200 不能證明完成。",
+    "firstText": "首段文字",
+    "terminal": "協定終態",
+    "notObserved": "未觀察到",
+    "firstTextTime": "已觀察到（{{ms}} 毫秒）",
+    "waitingText": "等待首段文字；不會顯示或儲存生成內容。",
+    "observedTextWaiting": "{{ms}} 毫秒觀察到首段文字，等待協定終態；尚未確認完成。",
+    "terminals": {
+      "unknown": "未觀察到",
+      "completed": "已觀察到 Responses completed",
+      "failed": "已觀察到 Responses failed",
+      "incomplete": "已觀察到 Responses incomplete",
+      "error": "已觀察到串流內錯誤"
+    }
   }
 }

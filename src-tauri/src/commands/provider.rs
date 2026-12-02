@@ -973,11 +973,17 @@ pub async fn preview_channel_generation(
     app: AppHandle,
     id: String,
     app_type: String,
+    mode: Option<crate::services::provider::VerificationMode>,
 ) -> Result<crate::services::provider::GenerationPlan, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        ProviderService::preview_channel_generation(state.inner(), &id, &app_type)
-            .map_err(|_| "channel_verification.preview_failed".to_string())
+        ProviderService::preview_channel_verification(
+            state.inner(),
+            &id,
+            &app_type,
+            mode.unwrap_or_default(),
+        )
+        .map_err(|_| "channel_verification.preview_failed".to_string())
     })
     .await
     .map_err(|_| "channel_verification.preview_failed".to_string())?
