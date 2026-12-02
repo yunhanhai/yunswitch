@@ -343,8 +343,11 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
     await setInput("shared-channel-codex-model", "synthetic-shared-codex");
     await click('[data-testid="shared-channel-submit"]');
     await until(
-      () => cdp.evaluate("!!document.querySelector('fieldset [role=alert]')"),
-      "failed save keeps the shared channel form open",
+      () =>
+        cdp.evaluate(
+          "document.activeElement?.matches('[data-testid=shared-channel-base-url][aria-invalid=true]')",
+        ),
+      "invalid shared address is identified and focused",
     );
     assert.equal(
       await cdp.evaluate(

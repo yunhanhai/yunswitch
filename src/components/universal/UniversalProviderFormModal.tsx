@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { universalProvidersApi } from "@/lib/api";
 import type {
   ChannelChangePreview,
   SharedChannelApp,
+  SharedChannelSaveOutcome,
   SharedChannelSaveResult,
   UniversalProvider,
   UniversalProviderConnections,
@@ -25,7 +26,8 @@ import { deepClone } from "@/utils/deepClone";
 
 interface UniversalProviderFormModalProps {
   isOpen: boolean;
-  onClose: () => void;
+  onClose: (result?: SharedChannelSaveOutcome) => void;
+  restoreFocus?: (trigger: HTMLElement | null) => HTMLElement | null;
   onSave: (
     provider: UniversalProvider,
     token: string,
@@ -48,6 +50,21 @@ const protocolNames = {
   gemini_native: "Gemini Native",
 } as const;
 
+function isValidApiUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      !!url.hostname &&
+      !url.username &&
+      !url.password &&
+      !url.href.includes("#")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function UniversalProviderFormModal({
   isOpen,
   onClose,
@@ -55,25 +72,35 @@ export function UniversalProviderFormModal({
   editingProvider,
   initialPreset,
   initialApp,
+  restoreFocus,
 }: UniversalProviderFormModalProps) {
   const { t } = useTranslation();
+  const formId = useId();
   const [draft, setDraft] = useState<UniversalProvider | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const submitting = useRef(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
+  const [invalidUrlId, setInvalidUrlId] = useState<string>();
   const [failedApps, setFailedApps] = useState<SharedChannelApp[]>([]);
   const [preview, setPreview] = useState<ChannelChangePreview>();
   const [isPreviewing, setIsPreviewing] = useState(false);
   const previewGeneration = useRef(0);
+  const activePreview = useRef<number>();
+  const formRef = useRef<HTMLFormElement>(null);
   const initializedSession = useRef<string | null>(null);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+  const feedback = useRef<HTMLParagraphElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const returningToDraft = useRef(false);
+  const needsSync = failedApps.length > 0;
 
   useEffect(() => {
     if (!preview || isSaving) return;
     const timer = window.setTimeout(
       () => {
         setPreview(undefined);
-        setErrorKey("channelWorkbench.previewAgain");
+        setErrorKey("channelWorkbench.previewExpired");
       },
       Math.max(0, preview.expiresAt - Date.now()),
     );
@@ -85,6 +112,8 @@ export function UniversalProviderFormModal({
     if (!isOpen) {
       initializedSession.current = null;
       previewGeneration.current += 1;
+      activePreview.current = undefined;
+      returningToDraft.current = false;
       setPreview(undefined);
       setDraft(null);
       setIsPreviewing(false);
@@ -111,9 +140,33 @@ export function UniversalProviderFormModal({
     setDraft(next);
     setShowApiKey(false);
     setErrorKey(null);
+    setInvalidUrlId(undefined);
     setFailedApps([]);
     setPreview(undefined);
   }, [isOpen, editingProvider, initialPreset, initialApp]);
+
+  useEffect(() => {
+    if (!isOpen || isSaving) return;
+    if (preview) {
+      previewHeading.current?.focus();
+    } else if (errorKey || needsSync) {
+      feedback.current?.focus();
+    } else if (returningToDraft.current) {
+      returningToDraft.current = false;
+      nameInput.current?.focus();
+    }
+  }, [isOpen, isSaving, preview, errorKey, needsSync]);
+
+  const focusInvalidUrl = useCallback((id: string) => {
+    const field = formRef.current?.querySelector<HTMLInputElement>(`#${id}`);
+    field?.focus({ preventScroll: true });
+    // Leave enough room below the input for the inline error above the footer.
+    field?.scrollIntoView?.({ block: "center" });
+  }, []);
+
+  useEffect(() => {
+    if (invalidUrlId) focusInvalidUrl(invalidUrlId);
+  }, [focusInvalidUrl, invalidUrlId]);
 
   const updateDraft = useCallback((patch: Partial<UniversalProvider>) => {
     previewGeneration.current += 1;
@@ -128,6 +181,9 @@ export function UniversalProviderFormModal({
     value: string,
   ) => {
     if (!draft) return;
+    if (field === "baseUrl" && invalidUrlId === `shared-${app}-baseUrl`) {
+      setInvalidUrlId(undefined);
+    }
     updateDraft({
       connections: {
         ...draft.connections,
@@ -166,19 +222,19 @@ export function UniversalProviderFormModal({
 
   const handleSave = async () => {
     const provider = buildProvider();
-    if (
-      !provider ||
-      !valid ||
-      submitting.current ||
-      (!preview && !failedApps.length)
-    )
+    if (!provider || !valid || submitting.current || (!preview && !needsSync))
       return;
+    if (preview && preview.expiresAt <= Date.now()) {
+      setPreview(undefined);
+      setErrorKey("channelWorkbench.previewExpired");
+      return;
+    }
     submitting.current = true;
     setIsSaving(true);
     setErrorKey(null);
     try {
       let result: SharedChannelSaveResult;
-      if (failedApps.length > 0) {
+      if (needsSync) {
         const remaining: SharedChannelApp[] = [];
         for (const app of failedApps) {
           try {
@@ -199,11 +255,15 @@ export function UniversalProviderFormModal({
       // must not later tell the user that the saved changes were not applied.
       setPreview(undefined);
       setFailedApps(result.failedApps);
-      if (result.failedApps.length === 0) onClose();
+      if (result.failedApps.length === 0) {
+        onClose({ id: provider.id, name: provider.name, failedApps: [] });
+      } else if (needsSync) {
+        setErrorKey("channelWorkbench.retrySyncFailed");
+      }
     } catch {
       // IPC errors can include configuration values. Show only local, safe guidance.
       setPreview(undefined);
-      setErrorKey("channelWorkbench.previewAgain");
+      setErrorKey("channelWorkbench.applyError");
     } finally {
       submitting.current = false;
       setIsSaving(false);
@@ -212,26 +272,59 @@ export function UniversalProviderFormModal({
 
   const handlePreview = async () => {
     const provider = buildProvider();
-    if (!provider || !valid || isPreviewing) return;
+    if (!provider || !valid || activePreview.current !== undefined) return;
+    const invalidClient = apps.find((app) => {
+      const url = provider.connections?.[app]?.baseUrl?.trim();
+      return provider.apps[app] && url && !isValidApiUrl(url);
+    });
+    const invalidId = !isValidApiUrl(provider.baseUrl)
+      ? "baseUrl"
+      : invalidClient
+        ? `shared-${invalidClient}-baseUrl`
+        : undefined;
+    if (invalidId) {
+      setErrorKey(null);
+      if (invalidUrlId === invalidId) {
+        focusInvalidUrl(invalidId);
+      } else {
+        setInvalidUrlId(invalidId);
+      }
+      return;
+    }
+    setInvalidUrlId(undefined);
     const generation = ++previewGeneration.current;
+    activePreview.current = generation;
     setIsPreviewing(true);
     setErrorKey(null);
     try {
       const result = await universalProvidersApi.previewChange(provider);
-      if (generation === previewGeneration.current) setPreview(result);
+      if (generation === previewGeneration.current) {
+        if (result.expiresAt <= Date.now()) {
+          setErrorKey("channelWorkbench.previewExpired");
+        } else {
+          setPreview(result);
+        }
+      }
     } catch {
       if (generation === previewGeneration.current) {
-        setErrorKey("channelWorkbench.previewAgain");
+        setErrorKey("universalProvider.previewError");
       }
     } finally {
-      setIsPreviewing(false);
+      if (generation === activePreview.current) {
+        activePreview.current = undefined;
+        setIsPreviewing(false);
+      }
     }
   };
 
   const requestClose = () => {
     if (!submitting.current) {
       previewGeneration.current += 1;
-      onClose();
+      onClose(
+        draft && needsSync
+          ? { id: draft.id, name: draft.name.trim(), failedApps }
+          : undefined,
+      );
     }
   };
 
@@ -259,63 +352,110 @@ export function UniversalProviderFormModal({
     );
   };
 
+  const isBusy = isSaving || isPreviewing;
+  const isEditing = !preview && !needsSync;
+  const submitLabel = t(
+    isSaving
+      ? needsSync
+        ? "channelWorkbench.syncing"
+        : "universalProvider.saving"
+      : isPreviewing
+        ? "channelWorkbench.previewing"
+        : needsSync
+          ? "channelWorkbench.retryFailed"
+          : preview
+            ? "channelWorkbench.confirm"
+            : "channelWorkbench.preview",
+  );
+  const urlError = (id: string) =>
+    invalidUrlId === id && (
+      <p
+        id={`${id}-error`}
+        role="alert"
+        className="text-xs text-red-700 dark:text-red-300"
+      >
+        {t("channelWorkbench.invalidApiUrl")}
+      </p>
+    );
+
   return (
     <FullScreenPanel
-      isOpen={isOpen}
+      isOpen={isOpen && !!draft}
+      modal
+      closeDisabled={isSaving}
+      restoreFocus={restoreFocus}
       title={t(
         editingProvider ? "universalProvider.edit" : "universalProvider.add",
       )}
       onClose={requestClose}
       footer={
         <>
-          <Button variant="outline" onClick={requestClose} disabled={isSaving}>
-            {t(failedApps.length ? "channelWorkbench.repair" : "common.cancel")}
+          <Button
+            variant="outline"
+            onClick={requestClose}
+            disabled={isSaving}
+            className="h-auto min-h-9 max-w-full whitespace-normal"
+          >
+            {t(needsSync ? "channelWorkbench.repair" : "common.cancel")}
           </Button>
-          {preview && !failedApps.length && (
+          {preview && (
             <Button
               variant="outline"
               disabled={isSaving}
-              onClick={() => setPreview(undefined)}
+              className="h-auto min-h-9 max-w-full whitespace-normal"
+              onClick={() => {
+                returningToDraft.current = true;
+                setPreview(undefined);
+              }}
             >
               {t("channelWorkbench.editDraft")}
             </Button>
           )}
           <Button
             data-testid="shared-channel-submit"
-            onClick={preview || failedApps.length ? handleSave : handlePreview}
-            disabled={!valid || isSaving || isPreviewing}
+            type={isEditing ? "submit" : "button"}
+            form={isEditing ? formId : undefined}
+            onClick={isEditing ? undefined : handleSave}
+            disabled={!valid}
+            aria-disabled={isBusy || undefined}
+            className="h-auto min-h-9 max-w-full whitespace-normal bg-blue-600 hover:bg-blue-700 aria-disabled:cursor-wait aria-disabled:opacity-60"
           >
-            {isSaving ? (
-              <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+            {isBusy ? (
+              <Loader2
+                className="h-4 w-4 shrink-0 motion-safe:animate-spin"
+                aria-hidden="true"
+              />
             ) : (
-              <RefreshCw className="mr-1.5 h-4 w-4" />
+              <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
             )}
-            {t(
-              isSaving
-                ? "universalProvider.saving"
-                : failedApps.length > 0
-                  ? "universalProvider.link.resync"
-                  : preview
-                    ? "channelWorkbench.confirm"
-                    : "channelWorkbench.preview",
-            )}
+            {submitLabel}
           </Button>
+          <span aria-live="polite" className="sr-only">
+            {isBusy ? submitLabel : ""}
+          </span>
         </>
       }
     >
-      {draft && preview && !failedApps.length && (
+      {draft && preview && (
         <section
           className="mx-auto max-w-4xl space-y-5"
           data-testid="channel-change-preview"
           aria-label={t("channelWorkbench.preview")}
         >
-          <h3 className="text-lg font-semibold">
+          <h3
+            ref={previewHeading}
+            tabIndex={-1}
+            className="rounded text-lg font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             {t("channelWorkbench.preview")}
           </h3>
-          <p className="text-sm text-muted-foreground">
-            {t("channelWorkbench.changeScope")}
+          <p className="text-sm font-medium">
+            {preview.apps.map((item) => appDetails[item.app].name).join(" · ")}
           </p>
           <p className="text-sm text-muted-foreground">
+            {t("channelWorkbench.previewScope")}
+          </p>
+          <p className="text-xs text-muted-foreground">
             {t("channelWorkbench.previewExpiry", {
               time: new Date(preview.expiresAt).toLocaleTimeString(),
             })}
@@ -367,32 +507,43 @@ export function UniversalProviderFormModal({
           ))}
         </section>
       )}
-      {draft && (!preview || failedApps.length > 0) && (
-        <fieldset
-          disabled={isSaving || failedApps.length > 0}
-          className="space-y-6"
-          aria-busy={isSaving}
-        >
-          <p className="text-sm text-muted-foreground">
-            {t("universalProvider.description")}
+      {draft && needsSync && (
+        <section className="mx-auto max-w-2xl space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4">
+          <h3 className="font-semibold">
+            {t("channelWorkbench.syncIncomplete")}
+          </h3>
+          <p
+            ref={feedback}
+            tabIndex={-1}
+            role={errorKey ? "alert" : "status"}
+            className="rounded text-sm leading-relaxed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            {t(errorKey ?? "universalProvider.partialSync", {
+              apps: failedApps.map((app) => appDetails[app].name).join(", "),
+            })}
           </p>
+        </section>
+      )}
+      {draft && isEditing && (
+        <form
+          id={formId}
+          ref={formRef}
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handlePreview();
+          }}
+          className="space-y-6"
+        >
           {errorKey && (
             <p
+              ref={feedback}
+              tabIndex={-1}
               role="alert"
-              className="rounded-lg border border-destructive/40 p-3 text-sm text-red-700 dark:text-red-300"
+              className="rounded-lg border border-destructive/40 p-3 text-sm text-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-red-300"
             >
               {t(errorKey)}
             </p>
-          )}
-          {failedApps.length > 0 && (
-            <div
-              role="status"
-              className="rounded-lg border border-amber-500/40 p-3 text-sm"
-            >
-              {t("universalProvider.partialSync", {
-                apps: failedApps.map((app) => appDetails[app].name).join(", "),
-              })}
-            </div>
           )}
           {!editingProvider && (
             <div className="space-y-3">
@@ -401,6 +552,7 @@ export function UniversalProviderFormModal({
                 {universalProviderPresets.map((preset) => (
                   <Button
                     key={preset.providerType}
+                    type="button"
                     variant={
                       draft.providerType === preset.providerType
                         ? "default"
@@ -437,8 +589,10 @@ export function UniversalProviderFormModal({
             <div className="space-y-2">
               <Label htmlFor="name">{t("universalProvider.name")}</Label>
               <Input
+                ref={nameInput}
                 id="name"
                 data-testid="shared-channel-name"
+                required
                 value={draft.name}
                 onChange={(event) => updateDraft({ name: event.target.value })}
                 placeholder={t("universalProvider.namePlaceholder")}
@@ -450,13 +604,25 @@ export function UniversalProviderFormModal({
                 id="baseUrl"
                 data-testid="shared-channel-base-url"
                 type="url"
-                value={draft.baseUrl}
-                onChange={(event) =>
-                  updateDraft({ baseUrl: event.target.value })
+                required
+                aria-invalid={invalidUrlId === "baseUrl" || undefined}
+                aria-describedby={
+                  invalidUrlId === "baseUrl"
+                    ? "baseUrl-error shared-base-url-hint"
+                    : "shared-base-url-hint"
                 }
+                value={draft.baseUrl}
+                onChange={(event) => {
+                  if (invalidUrlId === "baseUrl") setInvalidUrlId(undefined);
+                  updateDraft({ baseUrl: event.target.value });
+                }}
                 placeholder="https://api.example.com"
               />
-              <p className="text-xs text-muted-foreground">
+              {urlError("baseUrl")}
+              <p
+                id="shared-base-url-hint"
+                className="text-xs text-muted-foreground"
+              >
                 {t("universalProvider.baseUrlHint")}
               </p>
             </div>
@@ -467,6 +633,7 @@ export function UniversalProviderFormModal({
                   id="apiKey"
                   data-testid="shared-channel-api-key"
                   type={showApiKey ? "text" : "password"}
+                  required
                   value={draft.apiKey}
                   onChange={(event) =>
                     updateDraft({ apiKey: event.target.value })
@@ -497,13 +664,22 @@ export function UniversalProviderFormModal({
               </div>
             </div>
           </div>
-          <div className="space-y-3">
-            <Label>{t("universalProvider.enabledApps")}</Label>
-            <p className="text-xs text-muted-foreground">
+          <fieldset
+            className="min-w-0 space-y-3"
+            aria-describedby="shared-clients-hint"
+          >
+            <legend className="text-sm font-medium">
+              {t("universalProvider.enabledApps")}
+            </legend>
+            <p
+              id="shared-clients-hint"
+              className="text-xs text-muted-foreground"
+            >
               {t("universalProvider.appsHint")}
             </p>
             {apps.map((app) => {
               const detail = appDetails[app];
+              const urlId = `shared-${app}-baseUrl`;
               const protocol =
                 app === "gemini"
                   ? "gemini_native"
@@ -529,9 +705,14 @@ export function UniversalProviderFormModal({
                       id={`shared-${app}-enabled`}
                       data-testid={`shared-channel-app-${app}`}
                       checked={draft.apps[app]}
-                      onCheckedChange={(checked) =>
-                        updateDraft({ apps: { ...draft.apps, [app]: checked } })
-                      }
+                      onCheckedChange={(checked) => {
+                        if (!checked && invalidUrlId === urlId) {
+                          setInvalidUrlId(undefined);
+                        }
+                        updateDraft({
+                          apps: { ...draft.apps, [app]: checked },
+                        });
+                      }}
                     />
                   </div>
                   {draft.childIds?.[app] && (
@@ -542,15 +723,18 @@ export function UniversalProviderFormModal({
                   {draft.apps[app] && (
                     <div className="space-y-3">
                       <div className="space-y-1">
-                        <Label
-                          htmlFor={`shared-${app}-baseUrl`}
-                          className="text-xs"
-                        >
+                        <Label htmlFor={urlId} className="text-xs">
                           {t("universalProvider.appBaseUrl")}
                         </Label>
                         <Input
-                          id={`shared-${app}-baseUrl`}
+                          id={urlId}
                           type="url"
+                          aria-invalid={invalidUrlId === urlId || undefined}
+                          aria-describedby={
+                            invalidUrlId === urlId
+                              ? `${urlId}-error`
+                              : undefined
+                          }
                           value={draft.connections?.[app]?.baseUrl || ""}
                           onChange={(event) =>
                             updateConnection(app, "baseUrl", event.target.value)
@@ -559,6 +743,7 @@ export function UniversalProviderFormModal({
                             draft.baseUrl || "https://api.example.com"
                           }
                         />
+                        {urlError(urlId)}
                       </div>
                       {app !== "gemini" && (
                         <div className="space-y-1">
@@ -633,7 +818,7 @@ export function UniversalProviderFormModal({
             <p className="text-xs text-muted-foreground">
               {t("universalProvider.modelHint")}
             </p>
-          </div>
+          </fieldset>
           <details className="rounded-lg border p-4">
             <summary className="cursor-pointer text-sm font-medium">
               {t("universalProvider.optionalDetails")}
@@ -659,7 +844,7 @@ export function UniversalProviderFormModal({
               />
             </div>
           </details>
-        </fieldset>
+        </form>
       )}
     </FullScreenPanel>
   );
