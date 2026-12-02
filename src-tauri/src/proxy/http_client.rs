@@ -35,6 +35,14 @@ pub(crate) async fn observe_redirect<F: Future>(send: F) -> (F::Output, bool) {
         .await
 }
 
+fn observed_redirect_policy() -> reqwest::redirect::Policy {
+    let default_policy = reqwest::redirect::Policy::default();
+    reqwest::redirect::Policy::custom(move |attempt| {
+        let _ = REDIRECTED.try_with(|value| value.set(true));
+        default_policy.redirect(attempt)
+    })
+}
+
 /// CC Switch 代理服务器当前监听的端口
 static CC_SWITCH_PROXY_PORT: OnceCell<RwLock<u16>> = OnceCell::new();
 
@@ -244,11 +252,7 @@ fn build_client_with_policy(proxy_url: Option<&str>, single_send: bool) -> Resul
             .http1_only()
             .pool_max_idle_per_host(0);
     } else {
-        let default_policy = reqwest::redirect::Policy::default();
-        builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            let _ = REDIRECTED.try_with(|value| value.set(true));
-            default_policy.redirect(attempt)
-        }));
+        builder = builder.redirect(observed_redirect_policy());
     }
 
     // 有代理地址则使用代理，否则跟随系统代理
@@ -372,6 +376,66 @@ mod tests {
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    #[tokio::test]
+    async fn local_proxy_evidence_observes_same_url_redirect_without_changing_policy() {
+        use axum::{http::StatusCode, response::IntoResponse, routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let router = Router::new().route(
+            "/responses",
+            post({
+                let attempts = attempts.clone();
+                move |body: String| {
+                    let index = attempts.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        assert_eq!(body, "synthetic payload");
+                        if index == 0 {
+                            (StatusCode::TEMPORARY_REDIRECT, [("location", "/responses")])
+                                .into_response()
+                        } else {
+                            StatusCode::OK.into_response()
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = url::Url::parse(&format!(
+            "http://{}/responses",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(observed_redirect_policy())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let send = || client.post(url.clone()).body("synthetic payload").send();
+
+        let (result, redirected) = observe_redirect(send()).await;
+        let response = result.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.url(), &url);
+        assert!(
+            redirected,
+            "final URL alone cannot prove the transport path"
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        response.bytes().await.unwrap();
+
+        let (result, redirected) = observe_redirect(send()).await;
+        assert_eq!(result.unwrap().status(), StatusCode::OK);
+        assert!(!redirected, "the next request gets its own observation");
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        server.abort();
     }
 
     #[test]

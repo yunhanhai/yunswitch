@@ -5,7 +5,6 @@ use crate::services::provider::codex_proxy_evidence;
 use axum::{body::Body, http::StatusCode, response::IntoResponse, Json};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tower::Service;
@@ -214,29 +213,9 @@ async fn local_proxy_evidence_binds_final_fallback_and_survives_pointer_update()
 
 #[tokio::test]
 async fn local_proxy_evidence_requires_a_matching_native_wire_request() {
-    let redirects = Arc::new(AtomicUsize::new(0));
-    let router = Router::new().fallback({
-        let redirects = redirects.clone();
-        move |request: axum::extract::Request| {
-            let redirects = redirects.clone();
-            async move {
-                let (parts, body) = request.into_parts();
-                let body = body.collect().await.unwrap().to_bytes();
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                if request["input"] == "redirect" && redirects.fetch_add(1, Ordering::SeqCst) == 0 {
-                    return (
-                        StatusCode::TEMPORARY_REDIRECT,
-                        [("location", parts.uri.path())],
-                    )
-                        .into_response();
-                }
-                Json(completed()).into_response()
-            }
-        }
-    });
+    let router = Router::new().fallback(|| async { Json(completed()) });
     let fixture = Fixture::start(router, false).await;
     for (path, model, input, extra_auth) in [
-        ("/v1/responses", MODEL, "redirect", None),
         ("/v1/responses", "different-model", "wrong model", None),
         ("/v1/responses", MODEL, "ambiguous auth", Some("cookie")),
         ("/v1/responses", MODEL, "gateway API key", Some("api-key")),
@@ -260,11 +239,6 @@ async fn local_proxy_evidence_requires_a_matching_native_wire_request() {
         );
         assert!(fixture.evidence(&fixture.channel).is_none(), "{input}");
     }
-    assert_eq!(
-        redirects.load(Ordering::SeqCst),
-        2,
-        "existing redirects still reach the upstream"
-    );
     let response = fixture
         .proxy
         .build_router()
