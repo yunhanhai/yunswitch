@@ -32,6 +32,8 @@ use tokio::task::{JoinHandle, JoinSet};
 
 #[cfg(test)]
 mod diagnostics_tests;
+#[cfg(test)]
+mod proxy_evidence_tests;
 
 /// 代理服务器状态（共享）
 #[derive(Clone)]
@@ -63,6 +65,10 @@ pub struct ProxyServer {
     /// 服务器任务句柄，用于等待服务器实际关闭
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
 }
+
+/// Mark a connection accepted from the loopback interface using its TCP peer.
+#[derive(Clone, Copy)]
+pub(super) struct LoopbackPeer(pub u16);
 
 impl ProxyServer {
     pub fn new(
@@ -162,7 +168,7 @@ impl ProxyServer {
                         }
                     }
                     result = listener.accept() => {
-                        let (stream, _remote_addr) = match result {
+                        let (stream, remote_addr) = match result {
                             Ok(v) => v,
                             Err(e) => {
                                 log::error!("[{SRV}] accept 失败: {e}", SRV = log_srv::ACCEPT_ERR);
@@ -170,6 +176,7 @@ impl ProxyServer {
                                 continue;
                             }
                         };
+                        let loopback = remote_addr.ip().to_canonical().is_loopback();
 
                         let app = app.clone();
                         connections.spawn(async move {
@@ -203,6 +210,9 @@ impl ProxyServer {
 
                                     // Insert our own header case map alongside hyper's internal one
                                     parts.extensions.insert(cases);
+                                    if loopback {
+                                        parts.extensions.insert(LoopbackPeer(actual_port));
+                                    }
 
                                     let body = axum::body::Body::new(body);
                                     let axum_req = http::Request::from_parts(parts, body);

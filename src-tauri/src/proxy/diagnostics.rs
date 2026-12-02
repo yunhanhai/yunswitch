@@ -5,6 +5,7 @@ mod response;
 pub(crate) use response::ExpectedCandidates;
 
 use super::ProxyError;
+use crate::services::provider::codex_proxy_evidence::ConfigurationProof;
 use axum::extract::Request;
 use axum::response::Response;
 use serde::Serialize;
@@ -283,6 +284,21 @@ struct Record {
     steps: VecDeque<Step>,
     omitted_steps: u64,
     ended: Option<Instant>,
+    proxy_completion: Option<(ConfigurationProof, ProxyCompletion)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ResponsesTransport {
+    Json,
+    Sse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProxyCompletion {
+    pub completed_at: i64,
+    pub transport: ResponsesTransport,
 }
 
 fn ms(duration: Duration) -> u64 {
@@ -420,7 +436,7 @@ impl CompletionTotals {
     fn finish(&mut self, outcome: Outcome) {
         self.pending = self.pending.saturating_sub(1);
         let count = match outcome {
-            Outcome::Success => &mut self.succeeded,
+            Outcome::Success | Outcome::ResponsesCompleted(_) => &mut self.succeeded,
             Outcome::Error(error) if error.phase() == Phase::TimedOut => &mut self.timed_out,
             Outcome::Error(_) => &mut self.failed,
             Outcome::Cancelled(_) => &mut self.cancelled,
@@ -444,14 +460,17 @@ impl Registry {
 
     fn archive(&mut self, mut record: Record, outcome: Outcome) {
         let (phase, reason, error) = match outcome {
-            Outcome::Success => (Phase::Succeeded, None, None),
+            Outcome::Success | Outcome::ResponsesCompleted(_) => (Phase::Succeeded, None, None),
             Outcome::Error(error) => (error.phase(), None, Some(error)),
             Outcome::Cancelled(reason) => (Phase::Cancelled, Some(reason), None),
             Outcome::Unconfirmed(reason) => (Phase::Unconfirmed, Some(reason), None),
         };
         let terminal = record.advance(phase, reason);
         terminal.error = error;
-        if matches!(outcome, Outcome::Success | Outcome::Cancelled(_)) {
+        if matches!(
+            outcome,
+            Outcome::Success | Outcome::ResponsesCompleted(_) | Outcome::Cancelled(_)
+        ) {
             terminal.recovery_stop_reason = None;
         }
         record.ended = Some(Instant::now());
@@ -509,6 +528,9 @@ impl Diagnostics {
         for record in active {
             registry.archive(record, Outcome::Cancelled(Reason::ProxyStopped));
         }
+        for record in &mut registry.recent {
+            record.proxy_completion = None;
+        }
         registry.prune();
     }
 
@@ -547,6 +569,7 @@ impl Diagnostics {
                 }]),
                 omitted_steps: 0,
                 ended: None,
+                proxy_completion: None,
             };
             registry.active.insert(id.clone(), record);
             Some(RequestTrace {
@@ -562,6 +585,7 @@ impl Diagnostics {
             trace,
             armed: true,
             generation: registry.generation,
+            configuration_proof: None,
         })
     }
 
@@ -607,6 +631,15 @@ impl Diagnostics {
             .get(id)
             .or_else(|| registry.recent.iter().find(|record| record.id == id))
             .map(Record::detail)
+    }
+
+    pub(crate) fn proxy_completion(&self, proof: &ConfigurationProof) -> Option<ProxyCompletion> {
+        let mut registry = self.lock();
+        registry.prune();
+        registry.recent.iter().find_map(|record| {
+            let (observed, completion) = record.proxy_completion.as_ref()?;
+            (observed == proof).then_some(*completion)
+        })
     }
 }
 
@@ -718,6 +751,7 @@ impl RequestTrace {
 #[derive(Clone, Copy)]
 enum Outcome {
     Success,
+    ResponsesCompleted(ResponsesTransport),
     Error(DiagnosticError),
     Cancelled(Reason),
     Unconfirmed(Reason),
@@ -728,6 +762,7 @@ struct RequestGuard {
     trace: Option<RequestTrace>,
     armed: bool,
     generation: u64,
+    configuration_proof: Option<ConfigurationProof>,
 }
 
 impl RequestGuard {
@@ -741,7 +776,18 @@ impl RequestGuard {
         }
         registry.totals.finish(outcome);
         if let Some(trace) = self.trace.take() {
-            if let Some(record) = registry.active.remove(&trace.id) {
+            if let Some(mut record) = registry.active.remove(&trace.id) {
+                if let (Outcome::ResponsesCompleted(transport), Some(proof)) =
+                    (outcome, self.configuration_proof.take())
+                {
+                    record.proxy_completion = Some((
+                        proof,
+                        ProxyCompletion {
+                            completed_at: chrono::Utc::now().timestamp_millis(),
+                            transport,
+                        },
+                    ));
+                }
                 registry.archive(record, outcome);
                 registry.prune();
             }

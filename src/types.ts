@@ -621,7 +621,9 @@ export interface ChannelStatus {
     current: boolean;
     sync: "notCurrent" | "matched" | "restoreReady" | "drifted" | "unknown";
     takeover: boolean | null;
-    evidence: "unknown";
+    evidence:
+      | { state: "unknown" }
+      | { state: "completed"; completedAt: number; transport: "json" | "sse" };
     generation?: VerificationEvidence;
     streamGeneration?: VerificationEvidence;
   }[];

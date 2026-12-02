@@ -66,7 +66,9 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
     assert.ok(
       snapshot.apps.every(
         (app) =>
-          app.saved && app.sync === "notCurrent" && app.evidence === "unknown",
+          app.saved &&
+          app.sync === "notCurrent" &&
+          app.evidence.state === "unknown",
       ),
     );
     check(
@@ -106,7 +108,7 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
     );
     assert.ok(
       (await status()).apps.every(
-        (app) => app.sync === "matched" && app.evidence === "unknown",
+        (app) => app.sync === "matched" && app.evidence.state === "unknown",
       ),
     );
     check(

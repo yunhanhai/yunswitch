@@ -4,7 +4,9 @@
 //! snapshot of the effective saved configuration, never to provider ID alone.
 use super::shared_channel::{child, codex_document, codex_provider_id};
 use super::{live, AppType, ProviderService};
+use crate::database::Database;
 use crate::error::AppError;
+use crate::provider::{Provider, UniversalProvider};
 use crate::proxy::providers::{
     get_claude_api_format, AuthStrategy, ClaudeAdapter, CodexAdapter, ProviderAdapter,
 };
@@ -28,6 +30,7 @@ const MAX_RUNNING: usize = 4;
 
 mod stream;
 use stream::read_stream;
+pub(crate) mod proxy_evidence;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +135,14 @@ struct Target {
     revision: u64,
 }
 
+struct SavedTarget {
+    provider: Provider,
+    protocol: &'static str,
+    model: String,
+    url: url::Url,
+    headers: reqwest::header::HeaderMap,
+}
+
 /// Pure saved-config resolution: no live reads, network, account refresh or
 /// settings repair. Unsupported auth/configuration remains explicitly unknown.
 fn target(state: &AppState, id: &str, app: &str) -> Result<Target, AppError> {
@@ -148,24 +159,78 @@ fn target(state: &AppState, id: &str, app: &str) -> Result<Target, AppError> {
         .db
         .get_provider_by_id(&generated.id, app)?
         .ok_or_else(|| error("configuration"))?;
+    let SavedTarget {
+        provider,
+        protocol,
+        model,
+        url,
+        mut headers,
+    } = saved_target(&state.db, &channel, &original, &app_type)?;
+    headers.insert(
+        "accept",
+        reqwest::header::HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        "accept-encoding",
+        reqwest::header::HeaderValue::from_static("identity"),
+    );
+    headers.insert(
+        "connection",
+        reqwest::header::HeaderValue::from_static("close"),
+    );
+    if app == "claude" {
+        headers.insert(
+            "anthropic-version",
+            reqwest::header::HeaderValue::from_static("2023-06-01"),
+        );
+    }
+    let outbound_proxy = crate::proxy::http_client::get_current_proxy_url();
+    let listener_port = state.db.verification_listener_port()?;
+    if own_listener_port(&url, outbound_proxy.as_deref(), listener_port) {
+        return Err(error("unsupported"));
+    }
+    let fingerprint = super::linking::channel_snapshot_proof(json!({
+        "purpose":"minimal-generation-v1", "channel": id, "app": app,
+        "providerId":provider.id, "settings":provider.settings_config,
+        "meta":provider.meta, "protocol":protocol, "model":model,
+        "url":url.as_str(), "outboundProxy":outbound_proxy, "revision":revision, "listenerPort":listener_port,
+    }))?;
+    if state.db.verification_revision() != revision {
+        return Err(error("previewAgain"));
+    }
+    Ok(Target {
+        app: app_type,
+        protocol,
+        model,
+        url,
+        headers,
+        outbound_proxy,
+        fingerprint,
+        revision,
+    })
+}
+
+fn saved_target(
+    db: &Database,
+    channel: &UniversalProvider,
+    original: &Provider,
+    app_type: &AppType,
+) -> Result<SavedTarget, AppError> {
+    let app = app_type.as_str();
     if original
         .meta
         .as_ref()
         .and_then(|m| m.shared_channel_id.as_deref())
-        .is_some_and(|owner| owner != id)
+        .is_some_and(|owner| owner != channel.id)
         || original.uses_managed_account_auth()
         || original.category.as_deref() == Some("official")
     {
         return Err(error("unsupported"));
     }
     let mut provider = original.clone();
-    provider.settings_config = live::build_effective_settings_for_channel(
-        &state.db,
-        &app_type,
-        &original,
-        Some(&channel),
-    )?;
-    if !super::linking::has_unambiguous_saved_connection(&provider, &app_type) {
+    provider.settings_config =
+        live::build_effective_settings_for_channel(db, app_type, original, Some(channel))?;
+    if !super::linking::has_unambiguous_saved_connection(&provider, app_type) {
         return Err(error("unsupported"));
     }
     let adapter: Box<dyn ProviderAdapter> = if app == "claude" {
@@ -272,47 +337,12 @@ fn target(state: &AppState, id: &str, app: &str) -> Result<Target, AppError> {
     {
         headers.insert(name, value);
     }
-    headers.insert(
-        "accept",
-        reqwest::header::HeaderValue::from_static("application/json"),
-    );
-    headers.insert(
-        "accept-encoding",
-        reqwest::header::HeaderValue::from_static("identity"),
-    );
-    headers.insert(
-        "connection",
-        reqwest::header::HeaderValue::from_static("close"),
-    );
-    if app == "claude" {
-        headers.insert(
-            "anthropic-version",
-            reqwest::header::HeaderValue::from_static("2023-06-01"),
-        );
-    }
-    let outbound_proxy = crate::proxy::http_client::get_current_proxy_url();
-    let listener_port = state.db.verification_listener_port()?;
-    if own_listener_port(&url, outbound_proxy.as_deref(), listener_port) {
-        return Err(error("unsupported"));
-    }
-    let fingerprint = super::linking::channel_snapshot_proof(json!({
-        "purpose":"minimal-generation-v1", "channel": id, "app": app,
-        "providerId":provider.id, "settings":provider.settings_config,
-        "meta":provider.meta, "protocol":protocol, "model":model,
-        "url":url.as_str(), "outboundProxy":outbound_proxy, "revision":revision, "listenerPort":listener_port,
-    }))?;
-    if state.db.verification_revision() != revision {
-        return Err(error("previewAgain"));
-    }
-    Ok(Target {
-        app: app_type,
+    Ok(SavedTarget {
+        provider,
         protocol,
         model,
         url,
         headers,
-        outbound_proxy,
-        fingerprint,
-        revision,
     })
 }
 

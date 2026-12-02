@@ -4,15 +4,18 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import zh from "@/i18n/locales/zh.json";
 import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
 import { UniversalProviderPanel } from "@/components/universal/UniversalProviderPanel";
+import { ChannelWorkbenchStatus } from "@/components/universal/ChannelWorkbenchStatus";
 import { universalProvidersApi } from "@/lib/api";
 import type {
   ChannelChangePreview,
+  ChannelStatus,
   SharedChannelSaveResult,
   UniversalProvider,
 } from "@/types";
@@ -120,7 +123,7 @@ beforeEach(() => {
         current: true,
         sync: "unknown",
         takeover: null,
-        evidence: "unknown",
+        evidence: { state: "unknown" },
       },
     ],
   });
@@ -134,13 +137,11 @@ describe("shared channel form", () => {
         <UniversalProviderFormModal
           isOpen
           onClose={vi.fn()}
-          onSave={vi
-            .fn()
-            .mockResolvedValue({
-              saved: true,
-              syncedApps: ["codex"],
-              failedApps: ["claude"],
-            })}
+          onSave={vi.fn().mockResolvedValue({
+            saved: true,
+            syncedApps: ["codex"],
+            failedApps: ["claude"],
+          })}
           editingProvider={channel()}
         />,
       );
@@ -550,6 +551,66 @@ describe("shared channel panel", () => {
       ),
     );
     expect(universalProvidersApi.save).not.toHaveBeenCalled();
+  });
+
+  it("shows scoped proxy completion and clears its timestamp when evidence becomes unknown", async () => {
+    const completedAt = Date.UTC(2026, 11, 2, 6, 0);
+    const onDiagnostics = vi.fn();
+    const snapshot: ChannelStatus = {
+      observedAt: completedAt + 100,
+      proxyRunning: true,
+      apps: [
+        {
+          app: "codex",
+          providerId: "synthetic-codex",
+          saved: true,
+          current: false,
+          sync: "notCurrent",
+          takeover: false,
+          evidence: { state: "completed", completedAt, transport: "sse" },
+        },
+        {
+          app: "claude",
+          providerId: "synthetic-claude",
+          saved: true,
+          current: false,
+          sync: "notCurrent",
+          takeover: false,
+          evidence: { state: "unknown" },
+        },
+      ],
+    };
+    vi.mocked(universalProvidersApi.status).mockResolvedValueOnce(snapshot);
+    render(
+      <ChannelWorkbenchStatus
+        provider={channel()}
+        onDiagnostics={onDiagnostics}
+      />,
+    );
+    const completion = await screen.findByText(
+      zh.channelWorkbench.evidenceCompleted.sse,
+    );
+    const row = within(completion.closest("dd")!);
+    expect(
+      row.getByText(new Date(completedAt).toLocaleString("zh")),
+    ).toHaveAttribute("datetime", new Date(completedAt).toISOString());
+    expect(
+      screen.getByText(zh.channelWorkbench.evidenceUnknown),
+    ).toBeInTheDocument();
+    const codex = within(completion.closest("section")!);
+    fireEvent.click(
+      codex.getByRole("button", { name: zh.channelWorkbench.diagnostics }),
+    );
+    expect(onDiagnostics).toHaveBeenCalledWith("codex", true);
+
+    fireEvent.click(screen.getByRole("button", { name: zh.common.refresh }));
+    await waitFor(() => expect(completion).not.toBeInTheDocument());
+    expect(
+      screen.getByText(zh.channelWorkbench.evidenceUnknown),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(new Date(completedAt).toLocaleString("zh")),
+    ).toBeNull();
   });
 
   it("opens a linked shared channel directly after loading", async () => {
