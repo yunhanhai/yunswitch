@@ -12,11 +12,13 @@ import type {
   SharedChannelLinkPreview,
   SharedChannelLinkRequest,
   SharedChannelLinkResult,
+  SharedChannelSaveOutcome,
 } from "@/types";
 
 interface SharedChannelLinkModalProps {
-  onClose: () => void;
+  onClose: (result?: SharedChannelSaveOutcome) => void;
   onLinked: () => Promise<void>;
+  restoreFocus?: (trigger: HTMLElement | null) => HTMLElement | null;
 }
 
 const apps = ["claude", "codex"] as const;
@@ -33,6 +35,7 @@ const selectClassName =
 export function SharedChannelLinkModal({
   onClose,
   onLinked,
+  restoreFocus,
 }: SharedChannelLinkModalProps) {
   const { t } = useTranslation();
   const [channelId] = useState(() => crypto.randomUUID());
@@ -53,6 +56,9 @@ export function SharedChannelLinkModal({
     null,
   );
   const [error, setError] = useState<string | null>(null);
+  const feedback = useRef<HTMLParagraphElement>(null);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+  const committedHeading = useRef<HTMLHeadingElement>(null);
   const mounted = useRef(true);
   const previewGeneration = useRef(0);
   const listGeneration = useRef(0);
@@ -109,6 +115,13 @@ export function SharedChannelLinkModal({
     return () => window.clearTimeout(timer);
   }, [preview, saving]);
 
+  useEffect(() => {
+    if (saving) return;
+    if (error) feedback.current?.focus();
+    else if (committed) committedHeading.current?.focus();
+    else if (preview) previewHeading.current?.focus();
+  }, [preview, committed, error, saving]);
+
   const valid =
     name.trim().length > 0 &&
     keySource !== "" &&
@@ -119,10 +132,22 @@ export function SharedChannelLinkModal({
       ),
     );
 
+  const closeWithResult = (result?: SharedChannelLinkResult) => {
+    onClose(
+      result
+        ? {
+            id: result.channelId,
+            name: name.trim(),
+            failedApps: result.failedApps,
+          }
+        : undefined,
+    );
+  };
+
   const requestClose = () => {
     if (submitting.current) return;
     previewGeneration.current += 1;
-    onClose();
+    closeWithResult(committed ?? undefined);
   };
 
   const handlePreview = async () => {
@@ -178,7 +203,9 @@ export function SharedChannelLinkModal({
       setPreview(null);
       // Refresh failure cannot undo a committed relationship.
       await onLinked().catch(() => undefined);
-      if (mounted.current && result.failedApps.length === 0) onClose();
+      if (mounted.current && result.failedApps.length === 0) {
+        closeWithResult(result);
+      }
     } catch {
       if (mounted.current) {
         // Never render an upstream/IPC message or a serialized configuration.
@@ -209,12 +236,14 @@ export function SharedChannelLinkModal({
           failedApps.push(app);
         }
       }
-      const result = { saved: true as const, syncedApps: [], failedApps };
+      const result = { ...committed, failedApps };
       if (!mounted.current) return;
       if (failedApps.length) setError("resyncError");
-      setCommitted({ ...result, channelId: committed.channelId });
+      setCommitted(result);
       await onLinked().catch(() => undefined);
-      if (mounted.current && result.failedApps.length === 0) onClose();
+      if (mounted.current && result.failedApps.length === 0) {
+        closeWithResult(result);
+      }
     } catch {
       if (mounted.current) setError("resyncError");
     } finally {
@@ -226,6 +255,9 @@ export function SharedChannelLinkModal({
   return (
     <FullScreenPanel
       isOpen
+      modal
+      closeDisabled={saving}
+      restoreFocus={restoreFocus}
       title={t("universalProvider.link.open")}
       onClose={requestClose}
       footer={
@@ -236,7 +268,7 @@ export function SharedChannelLinkModal({
             disabled={saving}
             onClick={requestClose}
           >
-            {t(committed ? "common.close" : "common.cancel")}
+            {t(committed ? "channelWorkbench.repair" : "common.cancel")}
           </Button>
           {committed ? (
             <Button
@@ -284,13 +316,22 @@ export function SharedChannelLinkModal({
           {t("universalProvider.link.description")}
         </p>
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p
+            ref={feedback}
+            role="alert"
+            tabIndex={-1}
+            className="rounded text-sm text-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-red-300"
+          >
             {t(`universalProvider.link.${error}`)}
           </p>
         )}
         {committed ? (
           <div role="status" className="space-y-3 rounded-lg border p-4">
-            <h3 className="font-medium">
+            <h3
+              ref={committedHeading}
+              tabIndex={-1}
+              className="rounded font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
               {t("universalProvider.link.partialTitle")}
             </h3>
             <p className="text-sm text-muted-foreground">
@@ -316,7 +357,6 @@ export function SharedChannelLinkModal({
                   id="link-channel-name"
                   data-testid="link-channel-name"
                   value={name}
-                  autoFocus
                   onChange={(event) => {
                     invalidatePreview();
                     setName(event.target.value);
@@ -426,8 +466,12 @@ export function SharedChannelLinkModal({
               </div>
             </fieldset>
             {preview && (
-              <section className="space-y-4 border-t pt-5" aria-live="polite">
-                <h3 className="font-medium">
+              <section className="space-y-4 border-t pt-5">
+                <h3
+                  ref={previewHeading}
+                  tabIndex={-1}
+                  className="rounded font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   {t("universalProvider.link.reviewTitle")}
                 </h3>
                 <p className="text-sm">
@@ -452,7 +496,7 @@ export function SharedChannelLinkModal({
                       <h4 className="break-words text-sm font-medium">
                         {appNames[app.app]} · {app.name}
                       </h4>
-                      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+                      <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-y-2">
                         <dt className="text-muted-foreground">
                           {t("universalProvider.link.endpoint")}
                         </dt>

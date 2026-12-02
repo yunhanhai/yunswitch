@@ -522,9 +522,11 @@ export async function exerciseLinkedChannels(cdp, { check, until, label }) {
     await until(
       () =>
         cdp.evaluate(
-          "!document.querySelector('[data-testid=link-channel-name]')",
+          `document.activeElement?.closest(${JSON.stringify(`[data-channel-id="${channel.id}"]`)}) &&
+            document.activeElement.matches('button[aria-expanded=true]') &&
+            !document.querySelector('[data-testid=link-channel-name]')`,
         ),
-      "finish projecting the linked channel and close its packaged form",
+      "finish projecting the linked channel and focus its expanded status",
     );
     for (const app of apps) {
       assert.equal(channel.childIds[app], ids[app]);

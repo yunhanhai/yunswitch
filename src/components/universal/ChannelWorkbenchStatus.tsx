@@ -16,19 +16,24 @@ export function ChannelWorkbenchStatus({
   onDiagnostics,
   onRouting,
   onBusyChange,
+  failedApps = [],
+  onRetryResult,
 }: {
   provider: UniversalProvider;
   onClient?: (app: SharedChannelApp, id: string) => void;
   onDiagnostics: (app: SharedChannelApp, running: boolean) => void;
   onRouting?: (app: SharedChannelApp) => void;
   onBusyChange?: (busy: boolean) => void;
+  failedApps?: SharedChannelApp[];
+  onRetryResult?: (app: SharedChannelApp, failed: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [status, setStatus] = useState<ChannelStatus>();
   const [error, setError] = useState(false);
-  const [failed, setFailed] = useState<SharedChannelApp[]>([]);
   const [busy, setBusy] = useState(false);
   const [target, setTarget] = useState<SharedChannelApp>();
+  const retryTrigger = useRef<HTMLButtonElement | null>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const handleBusy = useCallback(
     (active: boolean) => {
@@ -66,15 +71,9 @@ export function ChannelWorkbenchStatus({
     const app = target;
     try {
       const result = await universalProvidersApi.retryClient(provider.id, app);
-      setFailed((previous) => [
-        ...previous.filter((item) => item !== app),
-        ...result.failedApps,
-      ]);
+      onRetryResult?.(app, result.failedApps.includes(app));
     } catch {
-      setFailed((previous) => [
-        ...previous.filter((item) => item !== app),
-        app,
-      ]);
+      onRetryResult?.(app, true);
     }
     await refresh();
     setBusy(false);
@@ -89,6 +88,7 @@ export function ChannelWorkbenchStatus({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">{t("channelWorkbench.status")}</h3>
         <Button
+          ref={refreshButton}
           variant="outline"
           size="sm"
           disabled={busy}
@@ -128,6 +128,18 @@ export function ChannelWorkbenchStatus({
                 data-channel-client={item.app}
               >
                 <h4 className="font-semibold">{t(`apps.${item.app}`)}</h4>
+                {(failedApps.includes(item.app) || item.sync === "drifted") && (
+                  <p
+                    role="alert"
+                    className="text-sm text-red-700 dark:text-red-300"
+                  >
+                    {t(
+                      failedApps.includes(item.app)
+                        ? "channelWorkbench.syncError"
+                        : "channelWorkbench.driftHint",
+                    )}
+                  </p>
+                )}
                 <dl className="space-y-2 text-sm">
                   {[
                     [
@@ -152,7 +164,7 @@ export function ChannelWorkbenchStatus({
                   ].map(([label, value]) => (
                     <div
                       key={label}
-                      className="grid grid-cols-[7rem_1fr] gap-3"
+                      className="grid gap-x-3 sm:grid-cols-[7rem_minmax(0,1fr)]"
                     >
                       <dt className="text-muted-foreground">
                         {t(`channelWorkbench.${label}`)}
@@ -161,7 +173,7 @@ export function ChannelWorkbenchStatus({
                     </div>
                   ))}
                   <div
-                    className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3"
+                    className="grid gap-x-3 sm:grid-cols-[7rem_minmax(0,1fr)]"
                     data-testid="channel-proxy-evidence"
                   >
                     <dt className="text-muted-foreground">
@@ -213,25 +225,16 @@ export function ChannelWorkbenchStatus({
                     onBusyChange={handleBusy}
                   />
                 )}
-                {(failed.includes(item.app) || item.sync === "drifted") && (
-                  <p
-                    role="alert"
-                    className="text-sm text-red-700 dark:text-red-300"
-                  >
-                    {t(
-                      failed.includes(item.app)
-                        ? "channelWorkbench.syncError"
-                        : "channelWorkbench.driftHint",
-                    )}
-                  </p>
-                )}
                 <div className="flex flex-wrap gap-2">
                   {item.current && (
                     <Button
                       variant="outline"
                       size="sm"
                       disabled={busy}
-                      onClick={() => setTarget(item.app)}
+                      onClick={(event) => {
+                        retryTrigger.current = event.currentTarget;
+                        setTarget(item.app);
+                      }}
                     >
                       {t("channelWorkbench.retryClient")}
                     </Button>
@@ -279,6 +282,12 @@ export function ChannelWorkbenchStatus({
         })}
         confirmText={t("channelWorkbench.retryClient")}
         pending={busy}
+        onCloseAutoFocus={() =>
+          (retryTrigger.current?.isConnected
+            ? retryTrigger.current
+            : refreshButton.current
+          )?.focus()
+        }
         onConfirm={() => void retry()}
         onCancel={() => {
           if (!busy) setTarget(undefined);

@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { Edit2, Trash2, RefreshCw, Globe, Copy } from "lucide-react";
+import type { Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import type { UniversalProvider } from "@/types";
@@ -7,10 +8,12 @@ import type { UniversalProvider } from "@/types";
 interface UniversalProviderCardProps {
   provider: UniversalProvider;
   onEdit: (provider: UniversalProvider) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string, trigger: HTMLButtonElement) => void;
   onSync: (id: string) => void;
   onDuplicate: (provider: UniversalProvider) => void;
   busy?: boolean;
+  isStatusOpen?: boolean;
+  statusButtonRef?: Ref<HTMLButtonElement>;
 }
 
 export function UniversalProviderCard({
@@ -20,6 +23,8 @@ export function UniversalProviderCard({
   onSync,
   onDuplicate,
   busy = false,
+  isStatusOpen = false,
+  statusButtonRef,
 }: UniversalProviderCardProps) {
   const { t } = useTranslation();
 
@@ -42,22 +47,24 @@ export function UniversalProviderCard({
             <h3 className="break-words font-semibold text-foreground">
               {provider.name}
             </h3>
-            <p className="text-xs text-muted-foreground">
+            <p className="break-words text-xs text-muted-foreground">
               {provider.providerType}
             </p>
           </div>
         </div>
 
         {/* 操作按钮 */}
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
           <Button
+            ref={statusButtonRef}
             variant="ghost"
             size="sm"
             onClick={() => onSync(provider.id)}
             disabled={busy}
-            aria-label={t("channelWorkbench.status")}
+            aria-expanded={isStatusOpen}
+            className="h-auto min-h-8 max-w-full whitespace-normal"
           >
-            <RefreshCw className="mr-1.5 h-4 w-4" />
+            <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
             {t("channelWorkbench.status")}
           </Button>
           <Button
@@ -75,6 +82,7 @@ export function UniversalProviderCard({
             variant="ghost"
             size="icon"
             className="h-8 w-8"
+            data-testid="shared-channel-edit"
             onClick={() => onEdit(provider)}
             disabled={busy}
             aria-label={t("common.edit")}
@@ -86,7 +94,7 @@ export function UniversalProviderCard({
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-destructive hover:text-destructive"
-            onClick={() => onDelete(provider.id)}
+            onClick={(event) => onDelete(provider.id, event.currentTarget)}
             disabled={busy}
             aria-label={t("common.delete")}
             title={t("common.delete", { defaultValue: "删除" })}
@@ -100,8 +108,8 @@ export function UniversalProviderCard({
       <div className="mt-4 space-y-2">
         {/* Base URL */}
         <div className="flex items-center gap-2 text-sm">
-          <Globe className="h-3.5 w-3.5 text-muted-foreground" />
-          <span className="truncate text-muted-foreground">
+          <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 truncate text-muted-foreground">
             {provider.baseUrl || "-"}
           </span>
         </div>

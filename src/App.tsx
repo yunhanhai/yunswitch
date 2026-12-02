@@ -221,7 +221,6 @@ function App() {
   const useAppWindowControls =
     isLinux() && (settingsData?.useAppWindowControls ?? false);
   const dragBarHeight = useAppWindowControls ? 32 : DEFAULT_DRAG_BAR_HEIGHT;
-  const contentTopOffset = dragBarHeight + HEADER_HEIGHT;
   const visibleApps = useMemo<VisibleApps>(
     () => ({
       ...DEFAULT_VISIBLE_APPS,
@@ -264,6 +263,8 @@ function App() {
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   const [sharedChannelEditId, setSharedChannelEditId] = useState<string>();
   const [channelFormOpen, setChannelFormOpen] = useState(false);
+  const workbenchEntry = useRef<HTMLButtonElement>(null);
+  const workbenchBack = useRef<HTMLButtonElement>(null);
   const [channelClientTarget, setChannelClientTarget] = useState<{
     app: AppId;
     id: string;
@@ -717,8 +718,18 @@ function App() {
   managementBusyRef.current = managementBusy;
 
   useEffect(() => {
+    const previousView = currentViewRef.current;
     currentViewRef.current = currentView;
-  }, [currentView]);
+    if (currentView === "universal" && previousView !== "universal") {
+      workbenchBack.current?.focus();
+    } else if (
+      previousView === "universal" &&
+      currentView === "providers" &&
+      !channelClientTarget
+    ) {
+      workbenchEntry.current?.focus();
+    }
+  }, [currentView, channelClientTarget]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1264,7 +1275,7 @@ function App() {
           );
         case "universal":
           return (
-            <div className="px-6 pt-4">
+            <div className="px-4 pt-4 sm:px-6">
               <UniversalProviderPanel
                 onFormOpenChange={setChannelFormOpen}
                 onClient={(app, id) => {
@@ -1400,7 +1411,7 @@ function App() {
   return (
     <div
       className="flex flex-col h-screen overflow-hidden bg-background text-foreground selection:bg-primary/30 pb-4"
-      style={{ overflowX: "hidden", paddingTop: contentTopOffset }}
+      style={{ paddingTop: dragBarHeight }}
     >
       {(dragBarHeight > 0 || useAppWindowControls) && (
         <div
@@ -1478,20 +1489,18 @@ function App() {
       )}
 
       <header
-        className="fixed z-50 w-full transition-all duration-300 bg-background/80 backdrop-blur-md header-fade-divider"
+        className="relative z-50 w-full shrink-0 bg-background/80 backdrop-blur-md header-fade-divider"
         {...DRAG_REGION_ATTR}
-        style={
-          {
-            ...DRAG_REGION_STYLE,
-            top: dragBarHeight,
-            height: HEADER_HEIGHT,
-          } as any
-        }
+        style={{ ...DRAG_REGION_STYLE } as any}
       >
         <div
-          className="flex h-full items-center justify-between gap-2 px-6"
+          className={cn(
+            "flex items-center justify-between gap-2 px-4 sm:px-6",
+            currentView === "providers" &&
+              "flex-wrap py-2 md:flex-nowrap md:py-0",
+          )}
           {...DRAG_REGION_ATTR}
-          style={{ ...DRAG_REGION_STYLE } as any}
+          style={{ ...DRAG_REGION_STYLE, minHeight: HEADER_HEIGHT } as any}
         >
           <div
             className="flex items-center gap-1"
@@ -1500,8 +1509,10 @@ function App() {
             {currentView !== "providers" ? (
               <div className="flex items-center gap-2">
                 <Button
+                  ref={currentView === "universal" ? workbenchBack : undefined}
                   variant="outline"
                   size="icon"
+                  aria-label={t("common.back")}
                   disabled={managementBusy}
                   onClick={() =>
                     setCurrentView(
@@ -1511,7 +1522,7 @@ function App() {
                     )
                   }
                   className={cn(
-                    "mr-2 rounded-lg",
+                    "mr-2 shrink-0 rounded-lg",
                     managementBusy && "disabled:opacity-100",
                   )}
                 >
@@ -1584,7 +1595,13 @@ function App() {
             )}
           </div>
 
-          <div className="flex flex-1 min-w-0 items-center justify-end gap-1.5">
+          <div
+            className={cn(
+              "flex min-w-0 flex-1 items-center justify-end gap-1.5",
+              currentView === "providers" &&
+                "basis-full flex-wrap justify-start md:basis-auto md:justify-end",
+            )}
+          >
             {currentView === "providers" &&
               (activeApp === "claude-desktop" || proxyAppId) && (
                 <div
@@ -1616,7 +1633,12 @@ function App() {
               )}
             {/* 弹性中段：空间不足时由 AppSwitcher 自行收纳溢出应用；
                 justify-end + overflow-hidden 只裁剪 resize 瞬间的过渡帧 */}
-            <div className="flex flex-1 min-w-0 items-center justify-end overflow-hidden py-4">
+            <div
+              className={cn(
+                "flex min-w-0 flex-1 items-center justify-end overflow-hidden py-1",
+                currentView === "providers" && "min-w-[6.25rem]",
+              )}
+            >
               {currentView === "providers" && (
                 <AppSwitcher
                   activeApp={activeApp}
@@ -1626,9 +1648,14 @@ function App() {
               )}
             </div>
             {/* 固定右端：主操作（添加供应商等）shrink-0，任何配置下不被挤出 */}
-            <div className="flex shrink-0 items-center py-4">
+            <div
+              className={cn(
+                "flex shrink-0 items-center",
+                currentView === "providers" && "w-full justify-end md:w-auto",
+              )}
+            >
               <div
-                className="flex shrink-0 items-center gap-1.5"
+                className="flex max-w-full flex-wrap items-center justify-end gap-1.5"
                 style={{ WebkitAppRegion: "no-drag" } as any}
               >
                 {currentView === "prompts" && promptPrimaryAction && (
@@ -1924,12 +1951,17 @@ function App() {
 
                     {(activeApp === "claude" || activeApp === "codex") && (
                       <Button
+                        ref={workbenchEntry}
                         data-testid="channel-workbench-open"
                         variant="outline"
                         size="sm"
+                        className="h-auto min-h-8 max-w-full whitespace-normal"
                         onClick={() => setCurrentView("universal")}
                       >
-                        <Layers className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                        <Layers
+                          className="h-4 w-4 shrink-0"
+                          aria-hidden="true"
+                        />
                         {t("channelWorkbench.title")}
                       </Button>
                     )}

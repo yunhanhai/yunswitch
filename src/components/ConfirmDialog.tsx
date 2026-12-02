@@ -24,6 +24,7 @@ interface ConfirmDialogProps {
   checkboxLabel?: string;
   checkboxDefaultChecked?: boolean;
   pending?: boolean;
+  onCloseAutoFocus?: () => void;
   onConfirm: (checkboxChecked: boolean) => void;
   onCancel: () => void;
 }
@@ -39,6 +40,7 @@ export function ConfirmDialog({
   checkboxLabel,
   checkboxDefaultChecked = false,
   pending = false,
+  onCloseAutoFocus,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -66,7 +68,18 @@ export function ConfirmDialog({
         }
       }}
     >
-      <DialogContent className="max-w-sm" zIndex={zIndex}>
+      <DialogContent
+        className="max-w-sm"
+        zIndex={zIndex}
+        onCloseAutoFocus={
+          onCloseAutoFocus
+            ? (event) => {
+                event.preventDefault();
+                onCloseAutoFocus();
+              }
+            : undefined
+        }
+      >
         <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
           <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
             <IconComponent className={iconClass} />
@@ -87,7 +100,7 @@ export function ConfirmDialog({
             <span className="text-sm leading-relaxed">{checkboxLabel}</span>
           </label>
         ) : null}
-        <DialogFooter className="flex gap-2 border-t-0 bg-transparent pt-2 sm:justify-end">
+        <DialogFooter className="flex flex-col gap-2 border-t-0 bg-transparent pt-2 sm:flex-row sm:justify-end">
           <Button variant="outline" onClick={onCancel} disabled={pending}>
             {cancelText || t("common.cancel")}
           </Button>

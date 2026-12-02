@@ -2,7 +2,9 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   isWindows,
   isLinux,
@@ -18,6 +20,9 @@ interface FullScreenPanelProps {
   onClose: () => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  modal?: boolean;
+  closeDisabled?: boolean;
+  restoreFocus?: (trigger: HTMLElement | null) => HTMLElement | null;
   /** Entry/exit motion. Nested navigation panels can opt into a horizontal transition. */
   motionPreset?: "fade" | "slide-from-right";
   /**
@@ -60,19 +65,25 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   onClose,
   children,
   footer,
+  modal = false,
+  closeDisabled = false,
+  restoreFocus,
   contentClassName,
   motionPreset = "fade",
 }) => {
+  const { t } = useTranslation();
   const prefersReducedMotion = useReducedMotion();
   const shouldSlideFromRight =
     motionPreset === "slide-from-right" && !prefersReducedMotion;
+  const previousFocus = React.useRef<HTMLElement | null>(null);
+  const titleRef = React.useRef<HTMLHeadingElement>(null);
 
   React.useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || modal) return;
 
     lockBodyScroll();
     return unlockBodyScroll;
-  }, [isOpen]);
+  }, [isOpen, modal]);
 
   // ESC 键关闭面板
   const onCloseRef = React.useRef(onClose);
@@ -82,7 +93,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   }, [onClose]);
 
   React.useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || modal) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -105,7 +116,145 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     return () => {
       window.removeEventListener("keydown", handleKeyDown, false);
     };
-  }, [isOpen]);
+  }, [isOpen, modal]);
+
+  const titleClassName =
+    "select-none text-lg font-semibold text-foreground [overflow-wrap:anywhere]";
+  const panel = (
+    <>
+      {DRAG_BAR_HEIGHT > 0 && (
+        <div
+          className="shrink-0"
+          data-tauri-drag-region
+          style={
+            {
+              WebkitAppRegion: "drag",
+              height: DRAG_BAR_HEIGHT,
+            } as React.CSSProperties
+          }
+        />
+      )}
+      <div
+        className="flex shrink-0 items-center"
+        {...DRAG_REGION_ATTR}
+        style={
+          {
+            ...DRAG_REGION_STYLE,
+            backgroundColor: "hsl(var(--background))",
+            minHeight: HEADER_HEIGHT,
+          } as React.CSSProperties
+        }
+      >
+        <div
+          className={cn(
+            "flex w-full items-center gap-4 px-6",
+            modal && "gap-3 px-4 sm:gap-4 sm:px-6",
+          )}
+          {...DRAG_REGION_ATTR}
+          style={{ ...DRAG_REGION_STYLE } as React.CSSProperties}
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            disabled={closeDisabled}
+            onClick={onClose}
+            aria-label={t("common.back")}
+            className="shrink-0 select-none rounded-lg"
+            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          </Button>
+          {modal ? (
+            <DialogTitle
+              ref={titleRef}
+              tabIndex={-1}
+              className={cn(
+                titleClassName,
+                "rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              )}
+            >
+              {title}
+            </DialogTitle>
+          ) : (
+            <h2 className={titleClassName}>{title}</h2>
+          )}
+        </div>
+      </div>
+      <div
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto",
+          !modal && "scroll-overlay",
+        )}
+      >
+        <div
+          className={cn(
+            "w-full space-y-6 px-6 py-6",
+            modal && "px-4 py-4 sm:px-6 sm:py-6",
+            contentClassName,
+          )}
+        >
+          {children}
+        </div>
+      </div>
+      {footer && (
+        <div className="shrink-0 border-t border-border-default bg-background py-4">
+          <div
+            className={cn(
+              "flex items-center justify-end gap-3 px-6",
+              modal && "flex-wrap gap-2 px-4 sm:gap-3 sm:px-6",
+            )}
+          >
+            {footer}
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  if (modal) {
+    return (
+      <Dialog
+        open={isOpen}
+        onOpenChange={(open) => {
+          if (!open && !closeDisabled) onClose();
+        }}
+      >
+        <DialogContent
+          variant="fullscreen"
+          zIndex="alert"
+          className="h-full w-full motion-safe:animate-fade-in"
+          aria-modal="true"
+          aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            previousFocus.current =
+              document.activeElement instanceof HTMLElement
+                ? document.activeElement
+                : null;
+            titleRef.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            const trigger = previousFocus.current;
+            const target = restoreFocus ? restoreFocus(trigger) : trigger;
+            if (target?.isConnected) target.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            if (
+              closeDisabled ||
+              event.isComposing ||
+              isTextEditableTarget(event.target)
+            ) {
+              event.preventDefault();
+            }
+          }}
+        >
+          {panel}
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   return createPortal(
     <AnimatePresence>
@@ -128,71 +277,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
           className="fixed inset-0 z-[60] flex flex-col"
           style={{ backgroundColor: "hsl(var(--background))" }}
         >
-          {/* Drag region - match App.tsx. Linux 上 DRAG_BAR_HEIGHT=0，
-              直接跳过整个元素；macOS 保留 28px 拖拽占位。 */}
-          {DRAG_BAR_HEIGHT > 0 && (
-            <div
-              data-tauri-drag-region
-              style={
-                {
-                  WebkitAppRegion: "drag",
-                  height: DRAG_BAR_HEIGHT,
-                } as React.CSSProperties
-              }
-            />
-          )}
-
-          {/* Header - match App.tsx */}
-          <div
-            className="flex-shrink-0 flex items-center"
-            {...DRAG_REGION_ATTR}
-            style={
-              {
-                ...DRAG_REGION_STYLE,
-                backgroundColor: "hsl(var(--background))",
-                height: HEADER_HEIGHT,
-              } as React.CSSProperties
-            }
-          >
-            <div
-              className="px-6 w-full flex items-center gap-4"
-              {...DRAG_REGION_ATTR}
-              style={{ ...DRAG_REGION_STYLE } as React.CSSProperties}
-            >
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={onClose}
-                className="rounded-lg select-none"
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </Button>
-              <h2 className="text-lg font-semibold text-foreground select-none">
-                {title}
-              </h2>
-            </div>
-          </div>
-
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto scroll-overlay">
-            <div className={cn("px-6 py-6 space-y-6 w-full", contentClassName)}>
-              {children}
-            </div>
-          </div>
-
-          {/* Footer */}
-          {footer && (
-            <div
-              className="flex-shrink-0 py-4 border-t border-border-default"
-              style={{ backgroundColor: "hsl(var(--background))" }}
-            >
-              <div className="px-6 flex items-center justify-end gap-3">
-                {footer}
-              </div>
-            </div>
-          )}
+          {panel}
         </motion.div>
       )}
     </AnimatePresence>,
