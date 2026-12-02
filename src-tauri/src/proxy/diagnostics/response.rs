@@ -380,15 +380,25 @@ impl NativeResponses {
     }
 
     fn inspect(&mut self, event: &Value, streaming: bool) -> Option<ResponsesTransport> {
+        let has_failure_details = |value: &Value| {
+            ["error", "incomplete_details"]
+                .iter()
+                .any(|key| value.get(*key).is_some_and(|value| !value.is_null()))
+        };
+        self.inconsistent |= has_failure_details(event);
         let response = if streaming {
             if let Some(id) = event.get("response_id") {
                 self.observe_id(id);
             }
             let response = event.get("response");
+            self.inconsistent |= response.is_some_and(has_failure_details);
             if let Some(id) = response.and_then(|value| value.get("id")) {
                 self.observe_id(id);
             }
             let status = response.and_then(|value| value["status"].as_str());
+            if let Some(reported) = event.get("status") {
+                self.inconsistent |= status.is_none() || reported.as_str() != status;
+            }
             match event["type"].as_str() {
                 Some("response.created") => {
                     self.inconsistent |= !matches!(status, Some("queued" | "in_progress"));
@@ -402,7 +412,7 @@ impl NativeResponses {
                             .is_some_and(|status| status != "completed");
                 }
                 Some("response.completed") => {
-                    return self.completed(event, response?, ResponsesTransport::Sse)
+                    return self.completed(response?, ResponsesTransport::Sse)
                 }
                 _ => {}
             }
@@ -414,12 +424,11 @@ impl NativeResponses {
             self.observe_id(event.get("id")?);
             event
         };
-        self.completed(event, response, ResponsesTransport::Json)
+        self.completed(response, ResponsesTransport::Json)
     }
 
     fn completed(
         &self,
-        event: &Value,
         response: &Value,
         transport: ResponsesTransport,
     ) -> Option<ResponsesTransport> {
@@ -434,11 +443,6 @@ impl NativeResponses {
                             .get("status")
                             .is_none_or(|status| status == "completed")
                 })
-            })
-            || [event, response].iter().any(|value| {
-                ["error", "incomplete_details"]
-                    .iter()
-                    .any(|key| value.get(*key).is_some_and(|value| !value.is_null()))
             })
         {
             return None;

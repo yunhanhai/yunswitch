@@ -320,6 +320,13 @@ async fn local_proxy_evidence_requires_correlated_terminal_and_current_configura
                     "no content" => StatusCode::NO_CONTENT.into_response(),
                     "created terminal status" => sse(format!("{}{terminal}", frame("response.created", completed()))),
                     "unfinished item" => sse(format!("data: {{\"type\":\"response.output_item.done\",\"item\":{{\"status\":\"incomplete\"}}}}\n\n{terminal}")),
+                    "incomplete progress" => sse(format!("{}{terminal}", frame("response.in_progress", json!({
+                        "id": RESPONSE_ID, "object": "response", "status": "in_progress",
+                        "incomplete_details": {"reason": "max_output_tokens"},
+                    })))),
+                    "conflicting terminal" => sse(format!("data: {}\n\n", json!({
+                        "type": "response.completed", "status": "failed", "response": completed(),
+                    }))),
                     "wait" => sse(Body::from_stream(async_stream::stream! {
                         yield Ok::<_, std::io::Error>(bytes::Bytes::from_static(PREFIX.as_bytes()));
                         release.notified().await;
@@ -344,6 +351,8 @@ async fn local_proxy_evidence_requires_correlated_terminal_and_current_configura
         "bad output",
         "created terminal status",
         "unfinished item",
+        "incomplete progress",
+        "conflicting terminal",
         "invalid json completion",
         "no content",
     ] {
