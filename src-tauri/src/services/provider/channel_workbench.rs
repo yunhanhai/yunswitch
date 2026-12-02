@@ -3,9 +3,10 @@
 use super::shared_channel::{
     apps, child, codex_document, codex_provider_id, merge_child, validate,
 };
-use super::{live, AppType, ProviderService, SharedChannelSaveResult};
+use super::{codex_proxy_evidence, live, AppType, ProviderService, SharedChannelSaveResult};
 use crate::error::AppError;
 use crate::provider::{Provider, UniversalProvider};
+use crate::proxy::diagnostics::ProxyCompletion;
 use crate::store::AppState;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -49,11 +50,16 @@ pub struct ChannelAppStatus {
     current: bool,
     sync: &'static str,
     takeover: Option<bool>,
-    // Diagnostics do not contain a configuration revision. Never infer current
-    // validity from provider ID, health, model-list success or an old request.
-    evidence: &'static str,
+    evidence: ProxyEvidence,
     generation: super::VerificationEvidence,
     stream_generation: super::VerificationEvidence,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+enum ProxyEvidence {
+    Unknown,
+    Completed(ProxyCompletion),
 }
 
 fn safe_error() -> AppError {
@@ -159,7 +165,7 @@ fn preview_locked(
     mut draft: UniversalProvider,
 ) -> Result<ChannelChangePreview, AppError> {
     validate(&draft)?;
-    ProviderService::hydrate_legacy_connections(state, &mut draft)?;
+    ProviderService::hydrate_legacy_connections(&state.db, &mut draft)?;
     let snapshot = state.db.channel_edit_snapshot(&draft)?;
     let previous = ProviderService::get_universal(state, &draft.id)?;
     if previous
@@ -352,7 +358,7 @@ impl ProviderService {
         let _gemini =
             futures::executor::block_on(state.proxy_service.lock_switch_for_app("gemini"));
         validate(&provider).map_err(|_| safe_error())?;
-        Self::hydrate_legacy_connections(state, &mut provider).map_err(|_| safe_error())?;
+        Self::hydrate_legacy_connections(&state.db, &mut provider).map_err(|_| safe_error())?;
         let (expiry, signature) = token
             .split_once('.')
             .filter(|_| token.len() <= 100)
@@ -397,8 +403,11 @@ impl ProviderService {
         let _codex = futures::executor::block_on(state.proxy_service.lock_switch_for_app("codex"));
         let _gemini =
             futures::executor::block_on(state.proxy_service.lock_switch_for_app("gemini"));
+        let revision = state.db.channel_config_revision();
+        let client_revision = crate::proxy::http_client::configuration_revision();
         let channel = Self::get_universal(state, id)?.ok_or_else(safe_error)?;
         let mut statuses = Vec::new();
+        let mut proof = None;
         for app in apps() {
             if child(&channel, &app).is_none() {
                 continue;
@@ -443,6 +452,11 @@ impl ProviderService {
             } else {
                 "unknown"
             };
+            if app == AppType::Codex {
+                proof = provider.as_ref().and_then(|provider| {
+                    codex_proxy_evidence::current(&state.db, &channel, provider, revision)
+                });
+            }
             statuses.push(ChannelAppStatus {
                 app: app.as_str().into(),
                 provider_id: id,
@@ -450,7 +464,7 @@ impl ProviderService {
                 current,
                 sync,
                 takeover,
-                evidence: "unknown",
+                evidence: ProxyEvidence::Unknown,
                 generation: super::channel_verification::evidence(state, &channel.id, app.as_str()),
                 stream_generation: super::channel_verification::stream_evidence(
                     state,
@@ -459,9 +473,20 @@ impl ProviderService {
                 ),
             });
         }
+        let (proxy_running, completion) =
+            futures::executor::block_on(state.proxy_service.channel_proxy_status(proof.as_ref()));
+        if state.db.channel_config_revision() == revision
+            && crate::proxy::http_client::configuration_revision() == client_revision
+        {
+            if let Some((completion, status)) =
+                completion.zip(statuses.iter_mut().find(|status| status.app == "codex"))
+            {
+                status.evidence = ProxyEvidence::Completed(completion);
+            }
+        }
         Ok(ChannelStatus {
             observed_at: chrono::Utc::now().timestamp_millis(),
-            proxy_running: futures::executor::block_on(state.proxy_service.is_running()),
+            proxy_running,
             apps: statuses,
         })
     }
@@ -526,10 +551,9 @@ mod tests {
                 ProviderService::apply_channel_change(state, draft.clone(), preview.token).is_err()
             );
             let status = ProviderService::channel_status(state, &draft.id).unwrap();
-            assert!(status
-                .apps
-                .iter()
-                .all(|app| app.saved && app.sync == "notCurrent" && app.evidence == "unknown"));
+            assert!(status.apps.iter().all(|app| app.saved
+                && app.sync == "notCurrent"
+                && app.evidence == ProxyEvidence::Unknown));
         });
     }
 
@@ -688,7 +712,7 @@ mod tests {
             crate::config::write_json_file(&path, &actual).unwrap();
             let status = ProviderService::channel_status(state, &draft.id).unwrap();
             assert_eq!(status.apps[0].sync, "drifted");
-            assert_eq!(status.apps[0].evidence, "unknown");
+            assert_eq!(status.apps[0].evidence, ProxyEvidence::Unknown);
             let child = state
                 .db
                 .get_provider_by_id(&draft.child_id("claude"), "claude")
@@ -705,7 +729,7 @@ mod tests {
             assert!(!status.proxy_running);
             assert_eq!(status.apps[0].takeover, Some(true));
             assert_eq!(status.apps[0].sync, "restoreReady");
-            assert_eq!(status.apps[0].evidence, "unknown");
+            assert_eq!(status.apps[0].evidence, ProxyEvidence::Unknown);
             assert!(!serde_json::to_string(&status).unwrap().contains("fake-"));
         });
     }

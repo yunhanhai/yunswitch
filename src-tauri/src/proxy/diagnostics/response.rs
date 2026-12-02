@@ -1,6 +1,6 @@
 use super::{
-    DiagnosticError, ErrorClass, Outcome, Reason, RecoveryStopReason, RequestGuard,
-    ResponseProtocol,
+    ConfigurationProof, DiagnosticError, ErrorClass, Outcome, Reason, RecoveryStopReason,
+    RequestGuard, ResponseProtocol, ResponsesTransport,
 };
 use axum::{
     body::{Body, Bytes},
@@ -56,6 +56,9 @@ pub(super) fn observe(
         .extensions_mut()
         .remove::<ExpectedCandidates>()
         .map_or(1, |count| count.0);
+    guard.configuration_proof = response.extensions_mut().remove::<ConfigurationProof>();
+    let record_completion =
+        guard.configuration_proof.is_some() && response.status() == http::StatusCode::OK;
     // Hyper may stop polling after the declared length without asking the
     // wrapped stream for None. Settle when its final declared byte is handed on.
     let remaining = response
@@ -64,7 +67,7 @@ pub(super) fn observe(
         .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
         .or_else(|| response.body().size_hint().exact());
     // Completion accounting is independent of the bounded diagnostic timeline.
-    let inspection = if protocol == ResponseProtocol::Http {
+    let mut inspection = if protocol == ResponseProtocol::Http {
         Inspection::Http
     } else if !plain {
         Inspection::Unavailable
@@ -73,6 +76,17 @@ pub(super) fn observe(
     } else {
         Inspection::Json(JsonInspection::new(protocol, expected))
     };
+    if record_completion && protocol == ResponseProtocol::Responses {
+        match &mut inspection {
+            Inspection::Sse(sse) => {
+                sse.protocol.native_responses = Some(NativeResponses::default())
+            }
+            Inspection::Json(json) if is_json(&response) => {
+                json.protocol.native_responses = Some(NativeResponses::default());
+            }
+            _ => {}
+        }
+    }
     if response.body().is_end_stream() || remaining == Some(0) {
         guard.finish(inspection.eof());
         return response;
@@ -90,6 +104,15 @@ pub(super) fn observe(
             remaining,
         }),
     )
+}
+
+fn is_json(response: &Response) -> bool {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok()?.split(';').next())
+        .map(str::trim)
+        .is_some_and(|media| media.eq_ignore_ascii_case("application/json"))
 }
 
 struct ObservedBody {
@@ -333,6 +356,95 @@ struct ProtocolState {
     finished: u32,
     truncated: u32,
     candidate_limit: bool,
+    native_responses: Option<NativeResponses>,
+}
+
+/// Correlate response identities transiently without retaining upstream IDs.
+#[derive(Default)]
+struct NativeResponses {
+    response: Option<u64>,
+    inconsistent: bool,
+}
+
+impl NativeResponses {
+    fn observe_id(&mut self, value: &Value) {
+        let id = value
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 256);
+        if let Some(id) = id {
+            let fingerprint = super::fingerprint("native-response", "codex", id);
+            self.inconsistent |= *self.response.get_or_insert(fingerprint) != fingerprint;
+        } else {
+            self.inconsistent = true;
+        }
+    }
+
+    fn inspect(&mut self, event: &Value, streaming: bool) -> Option<ResponsesTransport> {
+        let response = if streaming {
+            if let Some(id) = event.get("response_id") {
+                self.observe_id(id);
+            }
+            let response = event.get("response");
+            if let Some(id) = response.and_then(|value| value.get("id")) {
+                self.observe_id(id);
+            }
+            let status = response.and_then(|value| value["status"].as_str());
+            match event["type"].as_str() {
+                Some("response.created") => {
+                    self.inconsistent |= !matches!(status, Some("queued" | "in_progress"));
+                }
+                Some("response.queued") => self.inconsistent |= status != Some("queued"),
+                Some("response.in_progress") => self.inconsistent |= status != Some("in_progress"),
+                Some("response.output_item.done") => {
+                    self.inconsistent |= !event["item"].is_object()
+                        || event["item"]
+                            .get("status")
+                            .is_some_and(|status| status != "completed");
+                }
+                Some("response.completed") => {
+                    return self.completed(event, response?, ResponsesTransport::Sse)
+                }
+                _ => {}
+            }
+            return None;
+        } else {
+            if event.get("type").is_some() || event.get("response").is_some() {
+                return None;
+            }
+            self.observe_id(event.get("id")?);
+            event
+        };
+        self.completed(event, response, ResponsesTransport::Json)
+    }
+
+    fn completed(
+        &self,
+        event: &Value,
+        response: &Value,
+        transport: ResponsesTransport,
+    ) -> Option<ResponsesTransport> {
+        if self.inconsistent
+            || response.get("id").is_none()
+            || response["object"] != "response"
+            || response["status"] != "completed"
+            || !response["output"].as_array().is_some_and(|items| {
+                items.iter().all(|item| {
+                    item.is_object()
+                        && item
+                            .get("status")
+                            .is_none_or(|status| status == "completed")
+                })
+            })
+            || [event, response].iter().any(|value| {
+                ["error", "incomplete_details"]
+                    .iter()
+                    .any(|key| value.get(*key).is_some_and(|value| !value.is_null()))
+            })
+        {
+            return None;
+        }
+        Some(transport)
+    }
 }
 
 impl ProtocolState {
@@ -348,6 +460,7 @@ impl ProtocolState {
             finished: 0,
             truncated: 0,
             candidate_limit,
+            native_responses: None,
         }
     }
 
@@ -379,6 +492,9 @@ impl ProtocolState {
             return None;
         };
         if data.trim() == "[DONE]" {
+            if let Some(native) = &mut self.native_responses {
+                native.inconsistent = true;
+            }
             return if self.protocol == ResponseProtocol::Chat {
                 Some(self.candidates_outcome().unwrap_or_else(|| self.eof()))
             } else {
@@ -389,6 +505,13 @@ impl ProtocolState {
             self.unknown();
             return None;
         };
+        if let Some(native) = &mut self.native_responses {
+            native.inconsistent |= block.trim_start_matches('\u{feff}').lines().any(|line| {
+                line.strip_prefix("event:").is_some_and(|label| {
+                    value.get("type").and_then(Value::as_str) != Some(label.trim())
+                })
+            });
+        }
         self.inspect(event, &value, true)
     }
 
@@ -433,11 +556,19 @@ impl ProtocolState {
                         value.get("code").and_then(Value::as_str),
                     )));
                 }
+                let completion = self
+                    .native_responses
+                    .as_mut()
+                    .and_then(|observation| observation.inspect(value, streaming));
                 if kind == "response.completed"
                     || event == "response.completed"
                     || status == Some("completed")
                 {
-                    return Some(Outcome::Success);
+                    return Some(
+                        completion
+                            .filter(|_| self.uncertainty.is_none())
+                            .map_or(Outcome::Success, Outcome::ResponsesCompleted),
+                    );
                 }
                 if !streaming || (!kind.starts_with("response.") && !event.starts_with("response."))
                 {
@@ -663,7 +794,7 @@ mod tests {
 
     fn phase(outcome: Outcome) -> &'static str {
         match outcome {
-            Outcome::Success => "success",
+            Outcome::Success | Outcome::ResponsesCompleted(_) => "success",
             Outcome::Error(error) if error.class == ErrorClass::Incomplete => "incomplete",
             Outcome::Error(error) if error.class == ErrorClass::Timeout => "timeout",
             Outcome::Error(_) => "error",

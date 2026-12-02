@@ -108,6 +108,7 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 /// Provider business logic service
 pub struct ProviderService;
 
+pub(crate) use channel_verification::proxy_evidence as codex_proxy_evidence;
 pub use channel_verification::{
     ChannelVerificationStore, GenerationPlan, VerificationEvidence, VerificationMode,
     VerificationResult,

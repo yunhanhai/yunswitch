@@ -5,16 +5,35 @@
 
 use once_cell::sync::OnceCell;
 use reqwest::Client;
+use std::cell::Cell;
 use std::env;
+use std::future::Future;
 use std::net::IpAddr;
 use std::sync::RwLock;
 use std::time::Duration;
 
-/// 全局 HTTP 客户端实例
-static GLOBAL_CLIENT: OnceCell<RwLock<Client>> = OnceCell::new();
+struct GlobalClient {
+    client: Client,
+    proxy_url: Option<String>,
+    revision: u64,
+}
 
-/// 当前代理 URL（用于日志和状态查询）
-static CURRENT_PROXY_URL: OnceCell<RwLock<Option<String>>> = OnceCell::new();
+static GLOBAL_CLIENT: OnceCell<RwLock<GlobalClient>> = OnceCell::new();
+
+tokio::task_local! {
+    static REDIRECTED: Cell<bool>;
+}
+
+/// Reqwest exposes only the final URL, which can equal the original after a
+/// redirect. Observe redirects during this send using its existing policy.
+pub(crate) async fn observe_redirect<F: Future>(send: F) -> (F::Output, bool) {
+    REDIRECTED
+        .scope(Cell::new(false), async {
+            let result = send.await;
+            (result, REDIRECTED.with(Cell::get))
+        })
+        .await
+}
 
 /// CC Switch 代理服务器当前监听的端口
 static CC_SWITCH_PROXY_PORT: OnceCell<RwLock<u16>> = OnceCell::new();
@@ -58,8 +77,12 @@ pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
     let client = build_client(effective_url)?;
 
-    // 尝试初始化全局客户端，如果已存在则记录警告并使用 apply_proxy 更新
-    if GLOBAL_CLIENT.set(RwLock::new(client.clone())).is_err() {
+    let config = GlobalClient {
+        client,
+        proxy_url: effective_url.map(str::to_owned),
+        revision: 1,
+    };
+    if GLOBAL_CLIENT.set(RwLock::new(config)).is_err() {
         log::warn!(
             "[GlobalProxy] [GP-003] Already initialized, updating instead: {}",
             effective_url
@@ -69,9 +92,6 @@ pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
         // 已初始化，改用 apply_proxy 更新
         return apply_proxy(proxy_url);
     }
-
-    // 初始化代理 URL 记录
-    let _ = CURRENT_PROXY_URL.set(RwLock::new(effective_url.map(|s| s.to_string())));
 
     log::info!(
         "[GlobalProxy] Initialized: {}",
@@ -111,25 +131,19 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
     let new_client = build_client(effective_url)?;
 
-    // 更新客户端
     if let Some(lock) = GLOBAL_CLIENT.get() {
-        let mut client = lock.write().map_err(|e| {
+        let mut config = lock.write().map_err(|e| {
             log::error!("[GlobalProxy] [GP-001] Failed to acquire write lock: {e}");
             "Failed to update proxy: lock poisoned".to_string()
         })?;
-        *client = new_client;
+        *config = GlobalClient {
+            client: new_client,
+            proxy_url: effective_url.map(str::to_owned),
+            revision: config.revision.wrapping_add(1),
+        };
     } else {
         // 如果还没初始化，则初始化
         return init(proxy_url);
-    }
-
-    // 更新代理 URL 记录
-    if let Some(lock) = CURRENT_PROXY_URL.get() {
-        let mut url = lock.write().map_err(|e| {
-            log::error!("[GlobalProxy] [GP-002] Failed to acquire URL write lock: {e}");
-            "Failed to update proxy URL record: lock poisoned".to_string()
-        })?;
-        *url = effective_url.map(|s| s.to_string());
     }
 
     log::info!(
@@ -152,62 +166,43 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// * `proxy_url` - 新的代理 URL，None 或空字符串表示直连
 #[allow(dead_code)]
 pub fn update_proxy(proxy_url: Option<&str>) -> Result<(), String> {
-    let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
-    let new_client = build_client(effective_url)?;
-
-    // 更新客户端
-    if let Some(lock) = GLOBAL_CLIENT.get() {
-        let mut client = lock.write().map_err(|e| {
-            log::error!("[GlobalProxy] [GP-001] Failed to acquire write lock: {e}");
-            "Failed to update proxy: lock poisoned".to_string()
-        })?;
-        *client = new_client;
-    } else {
-        // 如果还没初始化，则初始化
-        return init(proxy_url);
-    }
-
-    // 更新代理 URL 记录
-    if let Some(lock) = CURRENT_PROXY_URL.get() {
-        let mut url = lock.write().map_err(|e| {
-            log::error!("[GlobalProxy] [GP-002] Failed to acquire URL write lock: {e}");
-            "Failed to update proxy URL record: lock poisoned".to_string()
-        })?;
-        *url = effective_url.map(|s| s.to_string());
-    }
-
-    log::info!(
-        "[GlobalProxy] Updated: {}",
-        effective_url
-            .map(mask_url)
-            .unwrap_or_else(|| "direct connection".to_string())
-    );
-
-    Ok(())
+    apply_proxy(proxy_url)
 }
 
 /// 获取全局 HTTP 客户端
 ///
 /// 返回配置了代理的客户端（如果已配置代理），否则返回跟随系统代理的客户端。
 pub fn get() -> Client {
-    GLOBAL_CLIENT
-        .get()
-        .and_then(|lock| lock.read().ok())
-        .map(|c| c.clone())
-        .unwrap_or_else(|| {
-            log::warn!("[GlobalProxy] [GP-004] Client not initialized, using fallback");
-            build_client(None).unwrap_or_default()
-        })
+    get_with_revision().0
+}
+
+pub(crate) fn get_with_revision() -> (Client, Option<u64>) {
+    let config = GLOBAL_CLIENT.get();
+    if let Some(config) = config.and_then(|lock| lock.read().ok()) {
+        return (config.client.clone(), Some(config.revision));
+    }
+    log::warn!("[GlobalProxy] [GP-004] Client not initialized, using fallback");
+    match build_client(None) {
+        Ok(client) => (client, config.is_none().then_some(0)),
+        Err(_) => (Client::default(), None),
+    }
+}
+
+pub(crate) fn configuration_revision() -> Option<u64> {
+    match GLOBAL_CLIENT.get() {
+        Some(lock) => lock.read().ok().map(|config| config.revision),
+        None => Some(0),
+    }
 }
 
 /// 获取当前代理 URL
 ///
 /// 返回当前配置的代理 URL，None 表示直连。
 pub fn get_current_proxy_url() -> Option<String> {
-    CURRENT_PROXY_URL
+    GLOBAL_CLIENT
         .get()
         .and_then(|lock| lock.read().ok())
-        .and_then(|url| url.clone())
+        .and_then(|config| config.proxy_url.clone())
 }
 
 /// 检查是否正在使用代理
@@ -248,6 +243,12 @@ fn build_client_with_policy(proxy_url: Option<&str>, single_send: bool) -> Resul
             .retry(reqwest::retry::never())
             .http1_only()
             .pool_max_idle_per_host(0);
+    } else {
+        let default_policy = reqwest::redirect::Policy::default();
+        builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            let _ = REDIRECTED.try_with(|value| value.set(true));
+            default_policy.redirect(attempt)
+        }));
     }
 
     // 有代理地址则使用代理，否则跟随系统代理

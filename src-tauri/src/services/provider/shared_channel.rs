@@ -464,7 +464,7 @@ impl ProviderService {
     }
 
     pub(super) fn hydrate_legacy_connections(
-        state: &AppState,
+        db: &crate::database::Database,
         provider: &mut UniversalProvider,
     ) -> Result<(), AppError> {
         let legacy_format = provider
@@ -484,7 +484,7 @@ impl ProviderService {
             {
                 continue;
             }
-            let existing = state.db.get_provider_by_id(&child_id, app.as_str())?;
+            let existing = db.get_provider_by_id(&child_id, app.as_str())?;
             let old_child_format = existing
                 .filter(|existing| {
                     existing
@@ -538,7 +538,7 @@ impl ProviderService {
     ) -> Result<HashMap<String, UniversalProvider>, AppError> {
         let mut providers = state.db.get_all_universal_providers()?;
         for provider in providers.values_mut() {
-            Self::hydrate_legacy_connections(state, provider)?;
+            Self::hydrate_legacy_connections(&state.db, provider)?;
         }
         Ok(providers)
     }
@@ -547,9 +547,16 @@ impl ProviderService {
         state: &AppState,
         id: &str,
     ) -> Result<Option<UniversalProvider>, AppError> {
-        let mut provider = state.db.get_universal_provider(id)?;
+        Self::get_saved_universal(&state.db, id)
+    }
+
+    pub(super) fn get_saved_universal(
+        db: &crate::database::Database,
+        id: &str,
+    ) -> Result<Option<UniversalProvider>, AppError> {
+        let mut provider = db.get_universal_provider(id)?;
         if let Some(provider) = provider.as_mut() {
-            Self::hydrate_legacy_connections(state, provider)?;
+            Self::hydrate_legacy_connections(db, provider)?;
         }
         Ok(provider)
     }
@@ -651,7 +658,7 @@ impl ProviderService {
         snapshot: Option<&Value>,
     ) -> Result<SharedChannelSaveResult, AppError> {
         let original_draft = provider.clone();
-        Self::hydrate_legacy_connections(state, &mut provider)?;
+        Self::hydrate_legacy_connections(&state.db, &mut provider)?;
         validate(&provider)?;
         let previous = Self::get_universal(state, &provider.id)?;
         let mut children = Vec::new();

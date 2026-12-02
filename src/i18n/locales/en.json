@@ -3742,7 +3742,7 @@
     "helpConnect": "Enter the shared URL and key once, then choose each client’s model and protocol. Use Link existing configurations to select independent entries explicitly. Client configuration keeps independent models and advanced options.",
     "changeScope": "Shared URL, key and protocol update the selected linked entries. Explicit model changes replace those fields; other models and advanced settings remain. Current clients then synchronize, which may overwrite external changes; takeover updates the restore source. Saving does not select a provider, start the proxy or change routing.",
     "helpStatus": "Saved means the entry exists in YunSwitch. Matching connection fields compares the current client’s channel URL, key and models only, not the entire file or whether the client loaded it. During takeover, the restore source is checked separately and the client keeps its proxy address.",
-    "helpEvidence": "Request diagnostics have timestamps but no configuration revision. They cannot prove success for the current configuration, so the workbench shows unknown. Model lists, saving and a running proxy do not establish generation, streaming, tool or long-session compatibility. Live verification needs a separate explicit action with content and cost explained.",
+    "helpEvidence": "The workbench can show one completed native Codex Responses request from a local connection when the actual upstream URL, API key and model match the saved configuration. Evidence expires within 15 minutes and resets after configuration changes or a proxy restart. The calling app, tools and long sessions remain unverified.",
     "preview": "Preview changes",
     "confirm": "Confirm and apply",
     "editDraft": "Back to editing",
@@ -3771,11 +3771,15 @@
     "missing": "Entry missing",
     "sync": "Client sync",
     "takeover": "Client takeover",
-    "evidence": "Successful requests",
+    "evidence": "Proxy request evidence",
     "unknown": "Unknown",
     "takenOver": "Proxy takeover detected",
     "direct": "No takeover detected",
-    "evidenceUnknown": "Unknown: requests have no configuration revision",
+    "evidenceUnknown": "Unknown for this configuration",
+    "evidenceCompleted": {
+      "json": "Completed via local proxy · Responses JSON",
+      "sse": "Completed via local proxy · Responses SSE"
+    },
     "syncStates": {
       "notCurrent": "Not selected; client not synchronized",
       "matched": "Connection and model fields match",
@@ -3791,7 +3795,7 @@
     "openClient": "Client configuration",
     "openRouting": "Routing and takeover",
     "diagnostics": "Request diagnostics",
-    "diagnosticScope": "Recent proxy requests for this client may belong to other channels or old configurations. They are not success evidence for the current channel.",
+    "diagnosticScope": "Recent proxy requests for this client may include other channels and configurations. Check Client connection status for completion evidence tied to this configuration.",
     "savedNotice": "Channel saved. Check each client’s status.",
     "connectionChanged": "Connection or models will change. URL query values are hidden.",
     "unlinkImpact": "Keep the original client entry and routing references; only remove the shared binding.",
@@ -3840,7 +3844,6 @@
       "upstreamError": "Structured upstream error",
       "configurationChanged": "Settings changed before sending"
     },
-    "trafficUnknown": "Actual client traffic: unknown",
     "route": "Uses only an outbound proxy explicitly set in the app. Otherwise connects directly, without inheriting a system proxy.",
     "runningConfigurationChanged": "Settings changed. The old check is still finishing; first text and terminal for the current settings remain unknown.",
     "streamTitle": "Codex upstream streaming check",

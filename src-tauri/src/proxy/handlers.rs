@@ -48,6 +48,7 @@ use super::{
 };
 use crate::app_config::AppType;
 use crate::database::PRICING_SOURCE_REQUEST;
+use crate::services::provider::codex_proxy_evidence;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
 use futures::StreamExt;
@@ -914,7 +915,7 @@ async fn handle_responses_for_app(
     let method = parts.method.clone();
     let uri = parts.uri;
     let mut headers = parts.headers;
-    let extensions = parts.extensions;
+    let mut extensions = parts.extensions;
     let body_bytes = req_body
         .collect()
         .await
@@ -924,6 +925,11 @@ async fn handle_responses_for_app(
     let body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
 
+    if app_type == AppType::Codex && extensions.get::<diagnostics::RequestTrace>().is_some() {
+        if let Some(&super::server::LoopbackPeer(port)) = extensions.get() {
+            extensions.insert(codex_proxy_evidence::Observation::new(&state.db, port));
+        }
+    }
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
     let endpoint = endpoint_with_query(&uri, "/responses");
@@ -1008,14 +1014,18 @@ async fn handle_responses_for_app(
         .await;
     }
 
-    process_response(
+    let mut response = process_response(
         response,
         &ctx,
         &state,
         &CODEX_PARSER_CONFIG,
         connection_guard,
     )
-    .await
+    .await?;
+    if let Some(proof) = result.configuration_proof {
+        response.extensions_mut().insert(proof);
+    }
+    Ok(response)
 }
 
 /// 处理 /v1/responses/compact 请求（OpenAI Responses Compact API - Codex CLI 透传）
