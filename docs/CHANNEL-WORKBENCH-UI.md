@@ -66,3 +66,19 @@ CC Switch `v3.20.4`（`43e1d990`）和 `v4.0.0`（`412579f9`）的依赖均声�
 合成 IPC 实渲染覆盖 900×600、460×630 和 320×568 CSS px、四语、深浅色和长名称。独立复查包含键盘和鼠标直达、慢响应、读取失败就地重试、部分同步失败及限定目标写入。复查发现后台读取失败会把焦点落到页面主体，修复后复现步骤确认焦点回到读取重试。900×600 是桌面最小窗口，较窄视口用于验证前端重排，实际读屏待测。
 
 产品界面构建来源为 `d4bf3338`。前端 CI 155 个文件、1218 项通过。本机 43 项相关测试、TypeScript、Prettier、Rustfmt 和严格 Clippy 通过。全量首轮的 App 初始化超时，隔离复跑 9 项通过。工程改动复用原有前端组件、同步和诊断接口。[前端 CI](https://github.com/yunhanhai/yunswitch/actions/runs/47068050061)
+
+### Windows 实包复验
+
+`d4bf3338` 的 x64 便携 ZIP 与 MSI 由任务 `47068041103` 构建，验收脚本提交 `b780397b` 在干净 Windows runner 对同一批包复验，便携与公开 `.8` 升级后的 MSI 共 **304 项通过**。两种形态均从键盘直达 Codex 的状态，验证列表呈现共享主机并隐藏路径和查询值。原有预览取消、部分写入失败、定向重试与撤回冲突继续通过。[构建 47068041103](https://github.com/yunhanhai/yunswitch/actions/runs/47068041103) · [实包复验 47073417240](https://github.com/yunhanhai/yunswitch/actions/runs/47073417240)
+
+前两轮包验收分别暴露了旧 MCP 夹具依赖供应商快照，以及前序案例保留的加密历史兼容设置拦截续接。复验把合成 MCP 记录设在统一管理入口，检查轮换与代理恢复后实际投影。工具往返临时采用原生模式，结束后恢复此前测试设置。测试修正只涉及验收脚本。[合成工具往返范围](CODEX-PROXY-EVIDENCE.md#原生工具往返验收)
+
+已回读三份工作流产物的 SHA-256、原构建与复验包的一致性、包内源码标识、运行 EXE 和随包许可，并查看便携版和升级 MSI 的工作台 WebView 截图。
+
+| Windows 验收产物 | SHA-256 |
+| --- | --- |
+| MSI | `4aa5283cc7ce15146c2cb20831494a8c53ab6630563b15921d201a7c6bd934b1` |
+| 便携 ZIP | `fe38fc5635f3a969b59c1996f11fdf055a2712eb531a678d3758052f568872d5` |
+| 运行 EXE | `7f222fd348127eed7869aca023cef9ff8998c1890ff50dae7740c41e5b32bf96` |
+
+该批包为 build-only。读屏、真实供应商、非 Windows 安装与公开 `.9` 到同版本构建的 MSI 升级待单独验收。[GitHub #43](https://github.com/yunhanhai/yunswitch/pull/43) · [Gitee !35](https://gitee.com/yunhanhai/yunswitch/pulls/35)
