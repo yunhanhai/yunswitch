@@ -156,6 +156,14 @@ async fn fetch_models_with_client(
     ))
 }
 
+pub(super) fn model_api_key_header(api_format: Option<&str>) -> HeaderName {
+    match api_format {
+        Some("anthropic-messages") => HeaderName::from_static("x-api-key"),
+        Some("google-generative-ai") => HeaderName::from_static("x-goog-api-key"),
+        _ => AUTHORIZATION,
+    }
+}
+
 fn build_model_fetch_headers(
     api_key: &str,
     api_format: Option<&str>,
@@ -174,23 +182,13 @@ fn build_model_fetch_headers(
 
     let mut headers = HeaderMap::new();
     if !api_key.is_empty() {
-        let (name, value) = match api_format {
-            Some("anthropic-messages") => (
-                HeaderName::from_static("x-api-key"),
-                HeaderValue::from_str(api_key)
-                    .map_err(|error| format!("Invalid API Key header value: {error}"))?,
-            ),
-            Some("google-generative-ai") => (
-                HeaderName::from_static("x-goog-api-key"),
-                HeaderValue::from_str(api_key)
-                    .map_err(|error| format!("Invalid API Key header value: {error}"))?,
-            ),
-            _ => (
-                AUTHORIZATION,
-                HeaderValue::from_str(&format!("Bearer {api_key}"))
-                    .map_err(|error| format!("Invalid API Key header value: {error}"))?,
-            ),
-        };
+        let name = model_api_key_header(api_format);
+        let value = if name == AUTHORIZATION {
+            HeaderValue::from_str(&format!("Bearer {api_key}"))
+        } else {
+            HeaderValue::from_str(api_key)
+        }
+        .map_err(|error| format!("Invalid API Key header value: {error}"))?;
         headers.insert(name, value);
     }
 
@@ -202,15 +200,15 @@ fn build_model_fetch_headers(
         for (raw_name, raw_value) in request_headers {
             let name = raw_name.trim();
             if name.is_empty() || name.len() > MAX_HEADER_NAME_BYTES {
-                return Err(format!("Invalid model-fetch header name: {raw_name}"));
+                return Err("Invalid model-fetch header name".to_string());
             }
             if raw_value.len() > MAX_HEADER_VALUE_BYTES {
-                return Err(format!("Model-fetch header value is too large: {name}"));
+                return Err("Model-fetch header value is too large".to_string());
             }
             let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|error| format!("Invalid model-fetch header name {name}: {error}"))?;
+                .map_err(|_| "Invalid model-fetch header name".to_string())?;
             let value = HeaderValue::from_str(raw_value)
-                .map_err(|error| format!("Invalid model-fetch header value for {name}: {error}"))?;
+                .map_err(|_| "Invalid model-fetch header value".to_string())?;
             headers.insert(name, value);
         }
     }
@@ -384,8 +382,16 @@ mod tests {
     #[test]
     fn model_fetch_headers_reject_invalid_or_missing_credentials() {
         assert!(build_model_fetch_headers("", None, None, None).is_err());
-        let invalid = BTreeMap::from([("bad header".to_string(), "literal-value".to_string())]);
-        assert!(build_model_fetch_headers("", None, None, Some(&invalid)).is_err());
+        let invalid = BTreeMap::from([("bad header".into(), "literal-value".into())]);
+        assert_eq!(
+            build_model_fetch_headers("", None, None, Some(&invalid)).unwrap_err(),
+            "Invalid model-fetch header name"
+        );
+        let invalid = BTreeMap::from([("Authorization".into(), "literal\nvalue".into())]);
+        assert_eq!(
+            build_model_fetch_headers("", None, None, Some(&invalid)).unwrap_err(),
+            "Invalid model-fetch header value"
+        );
     }
 
     #[tokio::test]
