@@ -201,12 +201,8 @@ export async function exerciseChannelStream(cdp, { check, until, label }) {
     );
     await selectClient(cdp, until, "Claude Code");
     await click('[data-testid="channel-workbench-open"]');
-    await until(
-      () =>
-        cdp.evaluate(
-          `(() => {const h=[...document.querySelectorAll('h3')].find(e=>e.textContent==='CI streaming verification'&&e.closest('div.rounded-xl')?.querySelector('button:has(svg.lucide-refresh-cw)'));const b=h?.closest('div.rounded-xl')?.querySelector('button:has(svg.lucide-refresh-cw)');if(!b)return false;b.click();return true;})()`,
-        ),
-      "open stream status",
+    await click(
+      `[data-channel-id="${channel.id}"] [data-channel-open-client="codex"]`,
     );
     const before = requests;
     await click(
