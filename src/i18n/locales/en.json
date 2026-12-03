@@ -3772,6 +3772,8 @@
       "unlink": "Unlink and keep original entry"
     },
     "status": "Client connection status",
+    "openStatus": "Open connection status",
+    "sharedHost": "Shared host",
     "observed": "Observed {{time}} · Connection and model fields for this channel only",
     "proxy": "Local proxy",
     "running": "Running",
@@ -3804,7 +3806,8 @@
     "retryScope": "Synchronize only {{app}} using this channel’s latest saved configuration. This may replace external connection/model changes; takeover updates the restore source. It does not select a provider or synchronize other clients.",
     "syncError": "Client synchronization failed. Check configuration permissions and syntax, then retry. The channel remains saved.",
     "driftHint": "The client file has changed. Check independent models and external changes before synchronizing the saved configuration.",
-    "statusError": "Unable to read connection status. Status is unknown. Retry or inspect client configuration.",
+    "statusError": "Unable to read connection status. The client’s current status is unknown.",
+    "retryStatus": "Retry reading status",
     "openClient": "Client configuration",
     "openRouting": "Routing and takeover",
     "diagnostics": "Request diagnostics",

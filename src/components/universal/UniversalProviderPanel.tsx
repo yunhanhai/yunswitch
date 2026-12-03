@@ -48,6 +48,10 @@ export function UniversalProviderPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
+  const [focusClient, setFocusClient] = useState<{
+    app: SharedChannelApp;
+    trigger: HTMLButtonElement;
+  }>();
   const [search, setSearch] = useState("");
   const [syncFailures, setSyncFailures] = useState<
     Record<string, SharedChannelApp[]>
@@ -170,6 +174,7 @@ export function UniversalProviderPanel({
   const showSavedChannel = (result?: SharedChannelSaveOutcome) => {
     returnToStatus.current = Boolean(result);
     if (!result) return;
+    setFocusClient(undefined);
     setSelectedId(result.id);
     if (!result.name.toLowerCase().includes(query)) setSearch("");
     setSyncFailures((previous) => ({
@@ -227,7 +232,10 @@ export function UniversalProviderPanel({
         <fieldset disabled={verificationBusy} className="min-w-0">
           <ManagementListSearch
             value={search}
-            onValueChange={setSearch}
+            onValueChange={(value) => {
+              setFocusClient(undefined);
+              setSearch(value);
+            }}
             placeholder={t("channelWorkbench.search")}
             ariaLabel={t("channelWorkbench.search")}
             clearLabel={t("common.clear")}
@@ -269,11 +277,12 @@ export function UniversalProviderPanel({
           {matchingProviders.map((provider) => (
             <div
               key={provider.id}
-              className="rounded-xl border bg-card p-4"
+              className="min-w-0 rounded-xl border border-border bg-card p-3 sm:p-4"
               data-channel-id={provider.id}
             >
               <UniversalProviderCard
                 provider={provider}
+                failedApps={syncFailures[provider.id]}
                 busy={busyId !== null || verificationBusy}
                 isStatusOpen={selectedId === provider.id}
                 statusButtonRef={
@@ -291,9 +300,14 @@ export function UniversalProviderPanel({
                     name: providers[id].name,
                   });
                 }}
-                onSync={(id) =>
-                  setSelectedId(selectedId === id ? undefined : id)
-                }
+                onToggleStatus={(id) => {
+                  setFocusClient(undefined);
+                  setSelectedId(selectedId === id ? undefined : id);
+                }}
+                onOpenClientStatus={(app, trigger) => {
+                  setSelectedId(provider.id);
+                  setFocusClient({ app, trigger });
+                }}
                 onDuplicate={handleDuplicate}
               />
               {selectedId === provider.id && (
@@ -302,6 +316,8 @@ export function UniversalProviderPanel({
                   onBusyChange={setVerificationBusy}
                   onClient={onClient}
                   onRouting={onRouting}
+                  focusClient={focusClient}
+                  onFocusClientSettled={() => setFocusClient(undefined)}
                   failedApps={syncFailures[provider.id]}
                   onRetryResult={(app, failed) =>
                     setSyncFailures((previous) => ({

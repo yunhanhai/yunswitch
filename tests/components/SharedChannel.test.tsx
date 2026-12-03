@@ -592,6 +592,74 @@ describe("shared channel panel", () => {
     expect(universalProvidersApi.getAll).toHaveBeenCalledOnce();
   });
 
+  it("opens the requested client status by keyboard and shows only the shared host in the list", async () => {
+    const original = {
+      ...channel(),
+      baseUrl:
+        "https://synthetic-user:synthetic-password@example.test:8443/private-path?key=synthetic-query#private-fragment",
+    };
+    vi.mocked(universalProvidersApi.getAll).mockResolvedValue({
+      [original.id]: original,
+    });
+    const user = userEvent.setup();
+    render(<UniversalProviderPanel />);
+
+    expect(await screen.findByText("example.test:8443")).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        /synthetic-user|synthetic-password|private-path|synthetic-query|private-fragment/,
+      ),
+    ).not.toBeInTheDocument();
+    expect(universalProvidersApi.status).not.toHaveBeenCalled();
+
+    screen
+      .getByRole("button", { name: `Codex ${zh.channelWorkbench.openStatus}` })
+      .focus();
+    await user.keyboard("{Enter}");
+    const status = await screen.findByTestId("channel-workbench-status");
+    const codex = await within(status).findByRole("heading", { name: "Codex" });
+    expect(codex).toHaveFocus();
+    expect(universalProvidersApi.status).toHaveBeenCalledOnce();
+    expect(universalProvidersApi.status).toHaveBeenCalledWith(original.id);
+    expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
+  });
+
+  it("focuses a safe status read error and keeps the retry control focused on recovery", async () => {
+    const original = channel();
+    vi.mocked(universalProvidersApi.getAll).mockResolvedValue({
+      [original.id]: original,
+    });
+    vi.mocked(universalProvidersApi.status).mockRejectedValueOnce(
+      new Error("hidden-synthetic-read-error"),
+    );
+    const user = userEvent.setup();
+    render(<UniversalProviderPanel />);
+
+    const trigger = await screen.findByRole("button", {
+      name: `Codex ${zh.channelWorkbench.openStatus}`,
+    });
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const status = await screen.findByTestId("channel-workbench-status");
+    const alert = await within(status).findByRole("alert");
+    expect(alert).toHaveFocus();
+    expect(alert).toHaveTextContent(zh.channelWorkbench.statusError);
+    expect(alert).not.toHaveTextContent("hidden-synthetic-read-error");
+    await user.tab();
+    const retry = within(status).getByRole("button", {
+      name: zh.channelWorkbench.retryStatus,
+    });
+    expect(retry).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      await within(status).findByRole("heading", { name: "Codex" }),
+    ).toBeInTheDocument();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAccessibleName(zh.common.refresh);
+    expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
+  });
+
   it("keeps a partial failure on the affected client when returning to status", async () => {
     const original = channel();
     vi.mocked(universalProvidersApi.getAll).mockResolvedValue({
@@ -618,6 +686,11 @@ describe("shared channel panel", () => {
       "data-channel-client",
       "codex",
     );
+    expect(
+      screen.getByRole("button", {
+        name: `Codex ${zh.channelWorkbench.syncFailedLabel} ${zh.channelWorkbench.openStatus}`,
+      }),
+    ).toBeInTheDocument();
     expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
   });
 

@@ -29,6 +29,8 @@ export function ChannelWorkbenchStatus({
   onBusyChange,
   failedApps = [],
   onRetryResult,
+  focusClient,
+  onFocusClientSettled,
 }: {
   provider: UniversalProvider;
   onClient?: (app: SharedChannelApp, id: string) => void;
@@ -37,6 +39,8 @@ export function ChannelWorkbenchStatus({
   onBusyChange?: (busy: boolean) => void;
   failedApps?: SharedChannelApp[];
   onRetryResult?: (app: SharedChannelApp, failed: boolean) => void;
+  focusClient?: { app: SharedChannelApp; trigger: HTMLButtonElement };
+  onFocusClientSettled?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const [status, setStatus] = useState<ChannelStatus>();
@@ -50,6 +54,8 @@ export function ChannelWorkbenchStatus({
   const retryTrigger = useRef<HTMLButtonElement | null>(null);
   const undoTrigger = useRef<HTMLButtonElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const readError = useRef<HTMLParagraphElement>(null);
   const statusSection = useRef<HTMLElement>(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const actionOpen = !!undoTarget || !!target || verificationBusy;
@@ -60,7 +66,7 @@ export function ChannelWorkbenchStatus({
     return () => onBusyChange?.(false);
   }, [actionOpen, onBusyChange]);
   const clientName = (app: SharedChannelApp) =>
-    app === "claude" ? "Claude Code" : t(`apps.${app}`);
+    t(app === "claude" ? "apps.claudeCode" : `apps.${app}`);
   const formatTime = (time: number) =>
     new Date(time).toLocaleString(i18n.language);
   const generation = useRef(0);
@@ -69,6 +75,9 @@ export function ChannelWorkbenchStatus({
     try {
       const next = await universalProvidersApi.status(provider.id);
       if (request !== generation.current) return;
+      if (document.activeElement === readError.current) {
+        refreshButton.current?.focus();
+      }
       setStatus(next);
       setError(false);
     } catch {
@@ -86,6 +95,20 @@ export function ChannelWorkbenchStatus({
       clearInterval(interval);
     };
   }, [provider, refresh]);
+  useEffect(() => {
+    if (!focusClient || (!status && !error)) return;
+    if (document.activeElement === focusClient.trigger) {
+      const target = error
+        ? readError.current
+        : (statusSection.current?.querySelector<HTMLHeadingElement>(
+            `[data-channel-client="${focusClient.app}"] h4`,
+          ) ?? heading.current);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "start" });
+    }
+    onFocusClientSettled?.();
+  }, [focusClient, status, error, onFocusClientSettled]);
+
   const retry = async () => {
     if (!target || busy) return;
     setBusy(true);
@@ -103,18 +126,39 @@ export function ChannelWorkbenchStatus({
   return (
     <section
       ref={statusSection}
-      className="space-y-4 border-t pt-4"
+      className="mt-3 space-y-4 border-t border-border pt-4"
       data-testid="channel-workbench-status"
       aria-label={t("channelWorkbench.status")}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="space-y-1">
-          <h3 className="font-semibold">{t("channelWorkbench.status")}</h3>
+      <div
+        className={cn(
+          "flex flex-wrap items-start justify-between gap-2",
+          error && "rounded-lg border border-red-600/30 bg-red-500/5 p-3",
+        )}
+      >
+        <div className="min-w-0 space-y-1">
+          <h3
+            ref={heading}
+            tabIndex={-1}
+            className="scroll-mt-3 rounded font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            {t("channelWorkbench.status")}
+          </h3>
           {status && (
             <p className="text-xs text-muted-foreground">
               {t("channelWorkbench.observed", {
                 time: formatTime(status.observedAt),
               })}
+            </p>
+          )}
+          {error && (
+            <p
+              ref={readError}
+              role="alert"
+              tabIndex={-1}
+              className="scroll-mt-3 rounded text-sm text-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-red-200"
+            >
+              {t("channelWorkbench.statusError")}
             </p>
           )}
         </div>
@@ -125,18 +169,15 @@ export function ChannelWorkbenchStatus({
           disabled={busy || actionOpen}
           onClick={() => void refresh()}
         >
-          {t("common.refresh")}
+          {t(error ? "channelWorkbench.retryStatus" : "common.refresh")}
         </Button>
       </div>
-      {error ? (
-        <p role="alert" className="text-sm text-red-700 dark:text-red-300">
-          {t("channelWorkbench.statusError")}
-        </p>
-      ) : !status ? (
+      {!error && !status && (
         <p role="status" className="text-sm">
           {t("common.loading")}
         </p>
-      ) : (
+      )}
+      {status && (
         <>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-3 py-2 text-xs">
             <span className="inline-flex items-center gap-2 font-medium">
@@ -182,7 +223,7 @@ export function ChannelWorkbenchStatus({
                   key={item.app}
                   aria-label={name}
                   className={cn(
-                    "min-w-0 space-y-3 rounded-lg border border-l-4 bg-background p-3 sm:p-4",
+                    "min-w-0 space-y-3 rounded-lg border border-l-4 border-border bg-background p-3 sm:p-4",
                     attention
                       ? "border-l-amber-500"
                       : restored
@@ -194,7 +235,12 @@ export function ChannelWorkbenchStatus({
                   data-channel-client={item.app}
                 >
                   <div className="space-y-1.5">
-                    <h4 className="font-semibold">{name}</h4>
+                    <h4
+                      tabIndex={-1}
+                      className="scroll-mt-4 rounded font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      {name}
+                    </h4>
                     <p
                       aria-live="polite"
                       className={cn(
@@ -276,7 +322,7 @@ export function ChannelWorkbenchStatus({
                       {t("channelSyncUndo.blocked")}
                     </p>
                   )}
-                  <div className="flex flex-wrap gap-2 border-t pt-3">
+                  <div className="flex flex-wrap gap-2 border-t border-border pt-3">
                     {item.current && (
                       <Button
                         variant={
@@ -376,7 +422,7 @@ export function ChannelWorkbenchStatus({
                   {undoApp && (
                     <details
                       data-testid="channel-generation-checks"
-                      className="group rounded-md border"
+                      className="group rounded-md border border-border"
                     >
                       <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
                         <ChevronDown

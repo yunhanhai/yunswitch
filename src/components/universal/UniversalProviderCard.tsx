@@ -1,16 +1,44 @@
 import { useTranslation } from "react-i18next";
-import { Edit2, Trash2, RefreshCw, Globe, Copy } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronRight,
+  Copy,
+  Edit2,
+  Globe,
+  ListChecks,
+  Trash2,
+} from "lucide-react";
 import type { Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/components/ProviderIcon";
-import type { UniversalProvider } from "@/types";
+import type { SharedChannelApp, UniversalProvider } from "@/types";
+
+const clients = [
+  { app: "claude", label: "apps.claudeCode", icon: "claude" },
+  { app: "codex", label: "apps.codex", icon: "openai" },
+  { app: "gemini", label: "apps.gemini", icon: "gemini" },
+] as const;
+
+function sharedHost(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "http:" || url.protocol === "https:") return url.host;
+  } catch {
+    // Legacy entries with invalid addresses can still be opened for editing.
+  }
+}
 
 interface UniversalProviderCardProps {
   provider: UniversalProvider;
   onEdit: (provider: UniversalProvider) => void;
   onDelete: (id: string, trigger: HTMLButtonElement) => void;
-  onSync: (id: string) => void;
+  onToggleStatus: (id: string) => void;
+  onOpenClientStatus: (
+    app: SharedChannelApp,
+    trigger: HTMLButtonElement,
+  ) => void;
   onDuplicate: (provider: UniversalProvider) => void;
+  failedApps?: SharedChannelApp[];
   busy?: boolean;
   isStatusOpen?: boolean;
   statusButtonRef?: Ref<HTMLButtonElement>;
@@ -20,126 +48,156 @@ export function UniversalProviderCard({
   provider,
   onEdit,
   onDelete,
-  onSync,
+  onToggleStatus,
+  onOpenClientStatus,
   onDuplicate,
+  failedApps,
   busy = false,
   isStatusOpen = false,
   statusButtonRef,
 }: UniversalProviderCardProps) {
   const { t } = useTranslation();
-
-  // 获取启用的应用列表
-  const enabledApps: string[] = [
-    provider.apps.claude ? "Claude" : null,
-    provider.apps.codex ? "Codex" : null,
-    provider.apps.gemini ? "Gemini" : null,
-  ].filter((app): app is string => app !== null);
+  const enabledClients = clients.filter(({ app }) => provider.apps[app]);
+  const host = sharedHost(provider.baseUrl);
 
   return (
-    <div className="space-y-3 pb-4">
-      {/* 头部：图标和名称 */}
-      <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
-        <div className="flex min-w-0 w-full flex-1 items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent">
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-[1_1_18rem] items-start gap-3">
+          <div
+            aria-hidden="true"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent"
+          >
             <ProviderIcon icon={provider.icon} name={provider.name} size={24} />
           </div>
           <div className="min-w-0">
-            <h3 className="break-words font-semibold text-foreground">
+            <h3 className="text-base font-semibold [overflow-wrap:anywhere]">
               {provider.name}
             </h3>
-            <p className="break-words text-xs text-muted-foreground">
-              {provider.providerType}
-            </p>
+            {host && (
+              <p className="mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">
+                <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  <span className="sr-only">
+                    {t("channelWorkbench.sharedHost")}{" "}
+                  </span>
+                  {host}
+                </span>
+              </p>
+            )}
           </div>
         </div>
-
-        {/* 操作按钮 */}
-        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
+        <div className="flex max-w-full flex-wrap items-center gap-1">
           <Button
-            ref={statusButtonRef}
-            variant="ghost"
+            type="button"
+            variant="outline"
             size="sm"
-            onClick={() => onSync(provider.id)}
+            className="h-auto min-h-8 max-w-full whitespace-normal text-left"
+            data-testid="shared-channel-edit"
+            onClick={() => onEdit(provider)}
             disabled={busy}
-            aria-expanded={isStatusOpen}
-            className="h-auto min-h-8 max-w-full whitespace-normal"
           >
-            <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {t("channelWorkbench.status")}
+            <Edit2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t("common.edit")}
           </Button>
           <Button
+            type="button"
             variant="ghost"
             size="icon"
             className="h-8 w-8"
             onClick={() => onDuplicate(provider)}
             disabled={busy}
             aria-label={t("universalProvider.duplicate")}
-            title={t("universalProvider.duplicate", { defaultValue: "复制" })}
+            title={t("universalProvider.duplicate")}
           >
-            <Copy className="h-4 w-4" />
+            <Copy className="h-4 w-4" aria-hidden="true" />
           </Button>
           <Button
+            type="button"
             variant="ghost"
             size="icon"
-            className="h-8 w-8"
-            data-testid="shared-channel-edit"
-            onClick={() => onEdit(provider)}
-            disabled={busy}
-            aria-label={t("common.edit")}
-            title={t("common.edit", { defaultValue: "编辑" })}
-          >
-            <Edit2 className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 text-destructive hover:text-destructive"
+            className="h-8 w-8 text-red-700 dark:text-red-300"
             onClick={(event) => onDelete(provider.id, event.currentTarget)}
             disabled={busy}
             aria-label={t("common.delete")}
-            title={t("common.delete", { defaultValue: "删除" })}
+            title={t("common.delete")}
           >
-            <Trash2 className="h-4 w-4" />
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
           </Button>
         </div>
       </div>
-
-      {/* 配置信息 */}
-      <div className="mt-4 space-y-2">
-        {/* Base URL */}
-        <div className="flex items-center gap-2 text-sm">
-          <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 truncate text-muted-foreground">
-            {provider.baseUrl || "-"}
-          </span>
-        </div>
-
-        {/* 启用的应用 */}
-        <div className="flex flex-wrap gap-1.5">
-          {enabledApps.map((app) => (
-            <span
-              key={app}
-              className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
-            >
-              {app}
-            </span>
-          ))}
-          {enabledApps.length === 0 && (
-            <span className="text-xs text-muted-foreground">
-              {t("universalProvider.noAppsEnabled", {
-                defaultValue: "未启用任何应用",
-              })}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* 备注 */}
       {provider.notes && (
-        <p className="mt-3 text-xs text-muted-foreground line-clamp-2">
+        <p className="line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
           {provider.notes}
         </p>
       )}
+      <div className="space-y-2 border-t border-border pt-3">
+        {enabledClients.length > 0 ? (
+          <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10.5rem),1fr))] gap-2">
+            {enabledClients.map(({ app, label, icon }) => {
+              const name = t(label);
+              const failed = failedApps?.includes(app);
+              return (
+                <li key={app} className="min-w-0">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-channel-open-client={app}
+                    className="h-auto min-h-10 w-full justify-start rounded-lg border-border bg-muted/50 px-3 py-2 text-left text-sm whitespace-normal text-foreground"
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      onOpenClientStatus(app, event.currentTarget);
+                    }}
+                    disabled={busy}
+                  >
+                    <span className="shrink-0" aria-hidden="true">
+                      <ProviderIcon icon={icon} name={name} size={17} />
+                    </span>
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                      {name}
+                      {failed && (
+                        <span className="mt-0.5 flex items-center gap-1 text-xs text-amber-800 dark:text-amber-200">
+                          <AlertCircle
+                            className="h-3.5 w-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          {t("channelWorkbench.syncFailedLabel")}
+                        </span>
+                      )}
+                    </span>
+                    <span className="sr-only">
+                      {t("channelWorkbench.openStatus")}
+                    </span>
+                    <ChevronRight
+                      className="h-4 w-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {t("universalProvider.noAppsEnabled")}
+          </p>
+        )}
+        <Button
+          type="button"
+          ref={statusButtonRef}
+          variant="ghost"
+          size="sm"
+          data-testid="channel-workbench-toggle-status"
+          onClick={() => onToggleStatus(provider.id)}
+          disabled={busy}
+          aria-expanded={isStatusOpen}
+          className="h-auto min-h-8 max-w-full whitespace-normal text-left"
+        >
+          <ListChecks className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {t("channelWorkbench.status")}
+        </Button>
+      </div>
     </div>
   );
 }
