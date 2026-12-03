@@ -57,6 +57,7 @@ export function ChannelWorkbenchStatus({
   const heading = useRef<HTMLHeadingElement>(null);
   const readError = useRef<HTMLParagraphElement>(null);
   const statusSection = useRef<HTMLElement>(null);
+  const statusResults = useRef<HTMLDivElement>(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const actionOpen = !!undoTarget || !!target || verificationBusy;
   const syncActionLabel = (failed: boolean) =>
@@ -82,6 +83,10 @@ export function ChannelWorkbenchStatus({
       setError(false);
     } catch {
       if (request !== generation.current) return;
+      if (statusResults.current?.contains(document.activeElement)) {
+        const refresh = refreshButton.current;
+        (refresh && !refresh.disabled ? refresh : heading.current)?.focus();
+      }
       setStatus(undefined);
       setError(true);
     }
@@ -178,7 +183,7 @@ export function ChannelWorkbenchStatus({
         </p>
       )}
       {status && (
-        <>
+        <div ref={statusResults} className="space-y-4">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-3 py-2 text-xs">
             <span className="inline-flex items-center gap-2 font-medium">
               <Radio className="h-4 w-4" aria-hidden="true" />
@@ -458,7 +463,7 @@ export function ChannelWorkbenchStatus({
               );
             })}
           </div>
-        </>
+        </div>
       )}
       <ConfirmDialog
         variant="info"

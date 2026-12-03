@@ -660,6 +660,38 @@ describe("shared channel panel", () => {
     expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
   });
 
+  it("moves focus from a disappearing status action to the read retry", async () => {
+    const original = channel();
+    vi.mocked(universalProvidersApi.getAll).mockResolvedValue({
+      [original.id]: original,
+    });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      render(<UniversalProviderPanel />);
+      fireEvent.click(
+        await screen.findByRole("button", { name: zh.channelWorkbench.status }),
+      );
+      const sync = await screen.findByRole("button", {
+        name: zh.channelWorkbench.syncSaved,
+      });
+      sync.focus();
+      expect(sync).toHaveFocus();
+      vi.mocked(universalProvidersApi.status).mockRejectedValueOnce(
+        new Error("synthetic background read failure"),
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(
+        screen.getByRole("button", { name: zh.channelWorkbench.retryStatus }),
+      ).toHaveFocus();
+      expect(sync).not.toBeInTheDocument();
+      expect(universalProvidersApi.retryClient).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a partial failure on the affected client when returning to status", async () => {
     const original = channel();
     vi.mocked(universalProvidersApi.getAll).mockResolvedValue({
