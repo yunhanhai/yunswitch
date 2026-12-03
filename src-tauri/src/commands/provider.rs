@@ -1007,6 +1007,40 @@ pub fn cancel_channel_generation(state: State<'_, AppState>, id: String) -> Resu
 }
 
 #[tauri::command]
+pub async fn preview_channel_sync_undo(
+    app: AppHandle,
+    id: String,
+    app_type: String,
+) -> Result<
+    crate::services::provider::ChannelSyncUndoPreview,
+    crate::services::provider::ChannelSyncUndoError,
+> {
+    use crate::services::provider::ChannelSyncUndoError;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        ProviderService::preview_channel_sync_undo(state.inner(), &id, &app_type)
+    })
+    .await
+    .map_err(|_| ChannelSyncUndoError::Unavailable)?
+}
+
+#[tauri::command]
+pub async fn undo_channel_sync(
+    app: AppHandle,
+    id: String,
+    app_type: String,
+    token: String,
+) -> Result<(), crate::services::provider::ChannelSyncUndoError> {
+    use crate::services::provider::ChannelSyncUndoError;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        ProviderService::undo_channel_sync(state.inner(), &id, &app_type, &token)
+    })
+    .await
+    .map_err(|_| ChannelSyncUndoError::WriteFailed)?
+}
+
+#[tauri::command]
 pub async fn retry_channel_client(
     app: AppHandle,
     id: String,

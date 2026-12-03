@@ -483,18 +483,28 @@ pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
 
 /// 原子写入：写入临时文件后 rename 替换，避免半写状态
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
-    atomic_write_with_unix_mode(path, data, None)
+    atomic_write_with_unix_mode(path, data, None, None)
 }
 
 /// 原子写入包含凭据的文件。Unix 上新文件和替换文件始终使用 0600。
 pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
-    atomic_write_with_unix_mode(path, data, Some(0o600))
+    atomic_write_with_unix_mode(path, data, Some(0o600), None)
+}
+
+/// Check the destination after staging the new contents, just before replacement.
+pub(crate) fn atomic_write_guarded(
+    path: &Path,
+    data: &[u8],
+    check: impl Fn() -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    atomic_write_with_unix_mode(path, data, None, Some(&check))
 }
 
 fn atomic_write_with_unix_mode(
     path: &Path,
     data: &[u8],
     unix_mode: Option<u32>,
+    check: Option<&dyn Fn() -> Result<(), AppError>>,
 ) -> Result<(), AppError> {
     #[cfg(not(unix))]
     let _ = unix_mode;
@@ -527,7 +537,7 @@ fn atomic_write_with_unix_mode(
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
-            if let Some(mode) = unix_mode {
+            if let Some(mode) = unix_mode.or_else(|| check.map(|_| 0o600)) {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(mode);
             }
@@ -565,6 +575,16 @@ fn atomic_write_with_unix_mode(
         }
     }
 
+    let check_destination = || {
+        if let Some(check) = check {
+            if let Err(error) = check() {
+                let _ = fs::remove_file(&tmp);
+                return Err(error);
+            }
+        }
+        Ok(())
+    };
+
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -586,6 +606,7 @@ fn atomic_write_with_unix_mode(
         let mut last_error = None;
 
         for _ in 0..3 {
+            check_destination()?;
             // SAFETY: both path buffers are NUL-terminated UTF-16 and remain alive for the
             // duration of the call. Backup, exclusion, and reserved pointers are intentionally null.
             let replaced_ok = unsafe {
@@ -613,6 +634,7 @@ fn atomic_write_with_unix_mode(
                 break;
             }
 
+            check_destination()?;
             match fs::rename(&tmp, path) {
                 Ok(()) => {
                     completed = true;
@@ -645,6 +667,7 @@ fn atomic_write_with_unix_mode(
 
     #[cfg(not(windows))]
     {
+        check_destination()?;
         if let Err(source) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
             return Err(AppError::IoContext {

@@ -3781,15 +3781,18 @@
     "missing": "項目缺失",
     "sync": "客戶端同步",
     "takeover": "客戶端接管",
-    "evidence": "代理請求證據",
+    "evidence": "代理請求證據（已儲存設定）",
     "unknown": "未知",
     "takenOver": "偵測到代理接管",
     "direct": "未偵測到接管",
-    "evidenceUnknown": "目前設定的證據未知",
+    "evidenceUnknown": "已儲存設定的證據未知",
     "evidenceCompleted": {
       "json": "經本機代理完成 · Responses JSON",
       "sse": "經本機代理完成 · Responses SSE"
     },
+    "syncFailedLabel": "同步失敗",
+    "generationChecks": "生成驗證",
+    "syncSaved": "同步已儲存設定",
     "syncStates": {
       "notCurrent": "未選為目前設定，未同步客戶端",
       "matched": "連接與模型欄位一致",
@@ -3811,6 +3814,31 @@
     "unlinkImpact": "保留原客戶端設定與路由引用，僅解除共用關係。",
     "removeImpact": "刪除渠道產生的項目。使用中或被路由引用時會拒絕刪除。",
     "repair": "查看狀態並修復"
+  },
+  "channelSyncUndo": {
+    "open": "撤回同步…",
+    "title": "撤回 {{app}} 的模型同步",
+    "scope": "僅還原 {{app}} 目前設定檔中下列模型欄位。YunSwitch 中已儲存的渠道供下次同步使用。客戶端讀取檔案的時機由客戶端決定。",
+    "help": "直連時，最近一次同步只更改模型欄位，狀態卡會提供撤回。還原點保留在本次 YunSwitch 執行期間。確認前可核對目前值和將還原的值。",
+    "syncedAt": "同步於 {{time}}",
+    "currentValue": "目前檔案值",
+    "restoredValue": "將還原為",
+    "unset": "未設定",
+    "confirm": "確認還原模型",
+    "restoring": "正在還原模型…",
+    "previewAgain": "重新預覽",
+    "restored": "已還原上次同步前的模型",
+    "restoredAt": "已於 {{time}} 還原客戶端檔案。可同步已儲存設定以重新套用。",
+    "blocked": "還原點對應的設定已有變更。請先開啟客戶端設定檢查目前內容。",
+    "haiku": "Haiku 預設模型",
+    "sonnet": "Sonnet 預設模型",
+    "opus": "Opus 預設模型",
+    "errors": {
+      "unavailable": "此客戶端的還原點已無法使用。關閉預覽後查看最新接入狀態。",
+      "conflict": "客戶端設定或目前選擇已有變更，撤回已停止。關閉預覽後檢查客戶端設定。",
+      "expired": "撤回預覽已過期，請重新預覽。",
+      "writeFailed": "無法確認模型欄位已還原。可檢查客戶端設定檔權限後重新預覽。"
+    }
   },
   "channelGeneration": {
     "evidenceTitle": "上游生成驗證",

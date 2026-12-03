@@ -1,4 +1,4 @@
-use super::{live, AppType, McpService, ProviderService};
+use super::{channel_sync_undo, live, AppType, McpService, ProviderService};
 use crate::database::shared_channel_in_use;
 use crate::error::AppError;
 use crate::provider::{Provider, UniversalProvider};
@@ -708,11 +708,19 @@ impl ProviderService {
                 .db
                 .save_shared_channel_children(&provider, &children, &removed_apps)?;
         }
-        Self::project_shared_children(state, children)
+        if let Some(previous) = previous {
+            for app in apps() {
+                if child(&previous, &app).is_some() && child(&provider, &app).is_none() {
+                    channel_sync_undo::discard_binding(state, &app, &provider.id);
+                }
+            }
+        }
+        Self::project_shared_children(state, &provider.id, children)
     }
 
     pub(super) fn project_shared_children(
         state: &AppState,
+        channel_id: &str,
         children: Vec<(String, Provider)>,
     ) -> Result<SharedChannelSaveResult, AppError> {
         let mut result = SharedChannelSaveResult {
@@ -726,11 +734,17 @@ impl ProviderService {
                 if crate::settings::get_effective_current_provider(&state.db, &app_type)?.as_deref()
                     == Some(&child.id)
                 {
+                    let previous = channel_sync_undo::begin_projection(state, &app_type, &child);
                     let outcome = live::sync_live_for_provider_respecting_takeover_locked(
                         state, &app_type, &child,
                     )?;
                     if outcome == live::LiveSyncOutcome::WroteLive {
                         McpService::sync_enabled_for_app(state, &app_type)?;
+                        if let Some(previous) = previous {
+                            channel_sync_undo::finish_projection(
+                                state, &app_type, channel_id, &child, previous,
+                            );
+                        }
                     }
                 }
                 Ok::<_, AppError>(())
@@ -792,7 +806,13 @@ impl ProviderService {
                 return Err(shared_channel_in_use());
             }
         }
-        state.db.delete_shared_channel_children(id)
+        let deleted = state.db.delete_shared_channel_children(id)?;
+        if deleted {
+            for app in apps() {
+                channel_sync_undo::discard_binding(state, &app, id);
+            }
+        }
+        Ok(deleted)
     }
 
     /// Live backfill may keep per-app models and advanced options, but the

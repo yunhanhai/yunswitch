@@ -3781,15 +3781,18 @@
     "missing": "条目缺失",
     "sync": "客户端同步",
     "takeover": "客户端接管",
-    "evidence": "代理请求证据",
+    "evidence": "代理请求证据（已保存配置）",
     "unknown": "未知",
     "takenOver": "检测到代理接管",
     "direct": "未检测到接管",
-    "evidenceUnknown": "当前配置的证据未知",
+    "evidenceUnknown": "已保存配置的证据未知",
     "evidenceCompleted": {
       "json": "经本地代理完成 · Responses JSON",
       "sse": "经本地代理完成 · Responses SSE"
     },
+    "syncFailedLabel": "同步失败",
+    "generationChecks": "生成验证",
+    "syncSaved": "同步已保存配置",
     "syncStates": {
       "notCurrent": "未选为当前配置，未同步客户端",
       "matched": "连接与模型字段一致",
@@ -3811,6 +3814,31 @@
     "unlinkImpact": "保留原客户端配置及其路由引用，只解除共同维护关系。",
     "removeImpact": "删除由渠道生成的条目。当前使用或被路由引用时会拒绝删除。",
     "repair": "查看状态并修复"
+  },
+  "channelSyncUndo": {
+    "open": "撤回同步…",
+    "title": "撤回 {{app}} 的模型同步",
+    "scope": "仅恢复 {{app}} 当前配置文件中下列模型字段。YunSwitch 中已保存的渠道供下次同步使用。客户端何时读取文件取决于客户端。",
+    "help": "直连时，最近一次同步只改了模型字段，状态卡会提供撤回。恢复点保留在本次 YunSwitch 运行期间。确认前同时核对当前值和将恢复的值。",
+    "syncedAt": "同步于 {{time}}",
+    "currentValue": "当前文件值",
+    "restoredValue": "将恢复为",
+    "unset": "未设置",
+    "confirm": "确认恢复模型",
+    "restoring": "正在恢复模型…",
+    "previewAgain": "重新预览",
+    "restored": "已恢复上次同步前的模型",
+    "restoredAt": "已于 {{time}} 恢复客户端文件。可同步已保存配置以重新应用。",
+    "blocked": "撤回点对应的配置已有变化。请先打开客户端配置检查当前内容。",
+    "haiku": "Haiku 默认模型",
+    "sonnet": "Sonnet 默认模型",
+    "opus": "Opus 默认模型",
+    "errors": {
+      "unavailable": "此客户端的撤回点已不可用。关闭预览后查看最新接入状态。",
+      "conflict": "客户端配置或当前选择已变化，撤回已停止。关闭预览后检查客户端配置。",
+      "expired": "撤回预览已过期，请重新预览。",
+      "writeFailed": "无法确认模型字段已恢复。可检查客户端配置文件权限，再重新预览。"
+    }
   },
   "channelGeneration": {
     "evidenceTitle": "上游生成验证",

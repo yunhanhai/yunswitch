@@ -626,6 +626,21 @@ export interface ChannelStatus {
       | { state: "completed"; completedAt: number; transport: "json" | "sse" };
     generation?: VerificationEvidence;
     streamGeneration?: VerificationEvidence;
+    syncUndo?:
+      | { state: "available"; syncedAt: number }
+      | { state: "conflict" }
+      | { state: "restored"; restoredAt: number };
+  }[];
+}
+
+export interface ChannelSyncUndoPreview {
+  token: string;
+  expiresAt: number;
+  syncedAt: number;
+  changes: {
+    field: string;
+    current: string | null;
+    restore: string | null;
   }[];
 }
 

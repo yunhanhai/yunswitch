@@ -737,7 +737,9 @@ pub(crate) fn write_live_with_common_config_for_state(
         app_type,
         provider,
         &state.codex_oauth_manager,
-    )
+    )?;
+    super::channel_sync_undo::clear_after_live_write(state, app_type);
+    Ok(())
 }
 
 /// Validate the target provider's Codex live projection without writing:

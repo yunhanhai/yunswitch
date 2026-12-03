@@ -13,6 +13,7 @@ pub struct AppState {
     // `&self`，无需外层 RwLock；避免持有粗粒度锁跨网络刷新导致的连锁阻塞。
     pub codex_oauth_manager: Arc<CodexOAuthManager>,
     pub channel_verifications: Arc<crate::services::provider::ChannelVerificationStore>,
+    pub channel_sync_undo: Arc<crate::services::provider::ChannelSyncUndoStore>,
 }
 
 impl AppState {
@@ -29,6 +30,7 @@ impl AppState {
             usage_cache: Arc::new(UsageCache::new()),
             codex_oauth_manager,
             channel_verifications: Arc::new(Default::default()),
+            channel_sync_undo: Arc::new(Default::default()),
         }
     }
 }
