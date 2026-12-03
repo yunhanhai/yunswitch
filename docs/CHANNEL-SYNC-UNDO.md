@@ -37,3 +37,5 @@ CC Switch 的 `v3.20.4`（`43e1d990`）和 `v4.0.0`（`412579f9`）声明相同�
 | 程序 EXE | `1505f5ec1886e4e045e6a476730a7286d87dfc54a05599905391e4fc24ef4dd6` |
 
 本批产物仅用于构建验收。真实供应商、客户端重新加载、读屏实测、非 Windows 安装，以及公开 `.9` 向同版本验收包升级均待验证。[GitHub #42](https://github.com/yunhanhai/yunswitch/pull/42) · [Gitee !34](https://gitee.com/yunhanhai/yunswitch/pulls/34)
+
+两端 PR 已合并。本地、GitHub 与 Gitee 主分支统一为 `5e93637cb6ae9c1671c8753fccdce8b65bf37a4b`，其文件树与审阅提交 `ed472c09` 一致。[主分支 CI 47055550456](https://github.com/yunhanhai/yunswitch/actions/runs/47055550456)

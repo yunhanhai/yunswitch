@@ -19,7 +19,7 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
     id: "ci-workbench",
     name: "CI channel workbench",
     providerType: "custom",
-    baseUrl: "http://127.0.0.1:18888",
+    baseUrl: "http://127.0.0.1:18888/synthetic-path?token=synthetic-query",
     apiKey: "fake-workbench-key",
     apps: { claude: true, codex: true, gemini: false },
     models: {
@@ -42,7 +42,7 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
   const keyField = "[data-testid=shared-channel-api-key]";
   const submit = "[data-testid=shared-channel-submit]";
   const review = "[data-testid=channel-change-preview]";
-  const statusToggle = `${card} button[aria-expanded]`;
+  const statusToggle = `${card} [data-testid=channel-workbench-toggle-status]`;
   const codexStatus = `${card} [data-channel-client="codex"]`;
   const claudeStatus = `${card} [data-channel-client="claude"]`;
   const undoButton = (row) => `${row} [data-testid=channel-sync-undo-open]`;
@@ -193,6 +193,32 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
     );
     check(`${label} packaged channel name search and Escape clearing`);
 
+    const codexShortcut = `${card} [data-channel-open-client="codex"]`;
+    assert.equal(
+      await cdp.evaluate(
+        `document.querySelector(${JSON.stringify(card)}).innerText.includes('127.0.0.1:18888') &&
+          !/synthetic-path|synthetic-query/.test(document.querySelector(${JSON.stringify(card)}).innerText)`,
+      ),
+      true,
+    );
+    await cdp.screenshot(
+      `${label.replaceAll(" ", "-")}-channel-workbench-client-entries.png`,
+    );
+    await focus(codexShortcut);
+    await press("Enter", 13);
+    await until(
+      () => focused(`${codexStatus} h4`),
+      "focus the requested Codex status",
+    );
+    assert.equal(
+      await cdp.invoke("get_current_provider", { app: "codex" }),
+      childId("codex"),
+    );
+    check(
+      `${label} packaged channel shortcut reaches Codex by keyboard and hides URL path and query`,
+    );
+
+    await focus(edit);
     await press("Enter", 13);
     const editorTitle = '[role="dialog"][aria-modal=true] h2';
     await until(() => focused(editorTitle), "focus the named channel editor");
