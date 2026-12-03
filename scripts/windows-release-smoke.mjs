@@ -6,7 +6,16 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { promisify } from "node:util";
-import { mkdir, readFile, writeFile, stat, cp } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  writeFile,
+  stat,
+  cp,
+  rename,
+  rm,
+  utimes,
+} from "node:fs/promises";
 import { resolve, join, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exerciseCodexCompatibility } from "./windows-codex-compat-smoke.mjs";
@@ -739,6 +748,49 @@ async function exerciseModelCatalog(cdp, label) {
     await openCatalog();
     await cdp.screenshot(`${label.replaceAll(" ", "-")}-model-catalog.png`);
     await closeCatalog();
+
+    const originalCache = await readFile(cachePath, "utf8");
+    const replacementCache = originalCache.replaceAll(
+      "synthetic-model-v1",
+      "synthetic-model-r1",
+    );
+    const sameMtime = new Date("2026-01-01T00:00:00Z");
+    await utimes(cachePath, sameMtime, sameMtime);
+    assert.ok(
+      (await cacheStatus()).models.some(
+        (model) => model.id === "synthetic-model-v1",
+      ),
+    );
+    const replacementPath = `${cachePath}.smoke-replacement`;
+    await writeFile(replacementPath, replacementCache);
+    await utimes(replacementPath, sameMtime, sameMtime);
+    const [beforeStamp, replacementStamp] = await Promise.all([
+      stat(cachePath, { bigint: true }),
+      stat(replacementPath, { bigint: true }),
+    ]);
+    assert.equal(beforeStamp.size, replacementStamp.size);
+    assert.equal(beforeStamp.mtimeNs, replacementStamp.mtimeNs);
+    await rename(replacementPath, cachePath);
+    assert.ok(
+      (await cacheStatus()).models.some(
+        (model) => model.id === "synthetic-model-r1",
+      ),
+    );
+
+    await writeFile(cachePath, "{");
+    await assert.rejects(cacheStatus());
+    await rm(cachePath);
+    assert.equal(await cacheStatus(), null);
+    await writeFile(cachePath, originalCache);
+    assert.ok(
+      (await cacheStatus()).models.some(
+        (model) => model.id === "synthetic-model-v1",
+      ),
+    );
+    assert.equal(requests.length, 1, "cache status must remain local");
+    check(
+      `${label} model catalog detects same-size replacement, corruption and deletion without network`,
+    );
 
     responseMode = "refresh-success";
     await expireCache();

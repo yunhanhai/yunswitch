@@ -3,24 +3,27 @@
 //! 职责：
 //! - 厂商 `GET /v1/models` 拉取（走 `services::model_fetch` 的 URL 候选与 header 策略）
 //! - `models.dev` 兜底补充（复用 `services::model_pricing` 的同步状态与本地缓存）
-//! - 统一缓存：`~/.cc-switch/model-catalog.json`（TTL 6h，`MODEL_CATALOG_FILE_LOCK` 保护）
+//! - 统一缓存：应用配置目录下的 `model-catalog.json`（TTL 6h）
 //! - 合并策略：厂商列表为准，`models.dev` 补充缺失项；去重与排序由本模块负责
 //! - 后台刷新：过期后下一次读取触发后台任务，失败不阻塞调用方
 //!
 //! 设计约束：
-//! - 复用 `model_pricing` 的 `models_dev_sync` 配置与文件锁，不引入新的同步协议
+//! - 复用 `model_pricing` 的本地数据
 //! - 缓存命中走内存 + 文件，避免每次打开 Provider 详情都打网络
 //! - 过期目录先返回，并在后台单飞刷新；失败保留可用目录并退避
 
 use crate::config::{atomic_write, get_app_config_dir};
 use crate::error::AppError;
-use crate::services::model_fetch::FetchedModel;
+use crate::services::model_fetch::{model_api_key_header, FetchedModel};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
 
 const MODEL_CATALOG_FILE_NAME: &str = "model-catalog.json";
 const MODEL_CATALOG_TTL_SECS: u64 = 6 * 60 * 60; // 6 小时
@@ -33,12 +36,8 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-static MODEL_CATALOG_FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static MODEL_CATALOG_REFRESHES: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
-
-fn file_lock() -> &'static Mutex<()> {
-    MODEL_CATALOG_FILE_LOCK.get_or_init(|| Mutex::new(()))
-}
+static MODEL_CATALOG: LazyLock<Mutex<CatalogState>> =
+    LazyLock::new(|| Mutex::new(CatalogState::default()));
 
 /// 动态模型目录项（统一视图）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -72,7 +71,7 @@ pub struct ModelCatalogSnapshot {
     pub refreshing: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelCatalogFile {
     version: u32,
@@ -88,10 +87,6 @@ impl Default for ModelCatalogFile {
     }
 }
 
-pub fn model_catalog_file_path() -> PathBuf {
-    get_app_config_dir().join(MODEL_CATALOG_FILE_NAME)
-}
-
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -99,9 +94,9 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-fn is_expired(snapshot: &ModelCatalogSnapshot) -> bool {
+fn is_expired(snapshot: &ModelCatalogSnapshot, now: u64) -> bool {
     snapshot.vendor_error.is_some()
-        || now_secs().saturating_sub(snapshot.fetched_at_secs) >= MODEL_CATALOG_TTL_SECS
+        || now.saturating_sub(snapshot.fetched_at_secs) >= MODEL_CATALOG_TTL_SECS
 }
 
 fn cache_is_in_retry_backoff(snapshot: &ModelCatalogSnapshot, now: u64) -> bool {
@@ -110,19 +105,6 @@ fn cache_is_in_retry_backoff(snapshot: &ModelCatalogSnapshot, now: u64) -> bool 
     attempted_recently
         && (snapshot.vendor_error.is_some()
             || snapshot.last_attempt_at_secs > snapshot.fetched_at_secs)
-}
-
-fn snapshot_changed_since(
-    previous: Option<&ModelCatalogSnapshot>,
-    current: &ModelCatalogSnapshot,
-) -> bool {
-    let Some(previous) = previous else {
-        return true;
-    };
-    previous.fetched_at_secs != current.fetched_at_secs
-        || previous.last_attempt_at_secs != current.last_attempt_at_secs
-        || previous.vendor_error != current.vendor_error
-        || previous.models != current.models
 }
 
 pub(crate) fn provider_key(params: &FetchCatalogParams) -> String {
@@ -135,54 +117,30 @@ pub(crate) fn provider_key(params: &FetchCatalogParams) -> String {
     } else {
         Some(Sha256::digest(params.api_key.as_bytes()).to_vec())
     };
+    let api_format = params.api_format.as_deref();
+    let normalized_format = api_format.map(|value| value.trim().to_ascii_lowercase());
     let identity = serde_json::to_vec(&(
         params.base_url.trim().trim_end_matches('/'),
         params.is_full_url,
         params.models_url_override.as_deref().map(str::trim),
-        params
-            .api_format
-            .as_deref()
-            .map(|value| value.trim().to_ascii_lowercase()),
+        normalized_format.as_deref(),
         api_key,
         params.custom_user_agent.as_deref().map(str::trim),
         headers,
     ))
     .expect("model catalog cache identity is serializable");
-    format!("v{MODEL_CATALOG_VERSION}-{:x}", Sha256::digest(identity))
-}
-
-fn refresh_set() -> &'static Mutex<BTreeSet<String>> {
-    MODEL_CATALOG_REFRESHES.get_or_init(|| Mutex::new(BTreeSet::new()))
-}
-
-fn refreshing(key: &str) -> bool {
-    refresh_set()
-        .lock()
-        .map(|set| set.contains(key))
-        .unwrap_or(false)
-}
-
-fn finish_refresh(key: &str) {
-    if let Ok(mut set) = refresh_set().lock() {
-        set.remove(key);
+    let mut digest = Sha256::new();
+    if !params.api_key.is_empty()
+        && model_api_key_header(normalized_format.as_deref()) != reqwest::header::AUTHORIZATION
+    {
+        // The old key combined exact and normalized-only protocol names that
+        // send different auth headers. Rebuild only those ambiguous entries.
+        digest.update(b"model-catalog-api-key-header\0");
+        digest.update(model_api_key_header(api_format).as_str());
+        digest.update([0]);
     }
-}
-
-struct RefreshLease(String);
-
-impl RefreshLease {
-    fn claim(key: &str) -> Option<Self> {
-        refresh_set()
-            .lock()
-            .ok()
-            .and_then(|mut set| set.insert(key.to_owned()).then(|| Self(key.to_owned())))
-    }
-}
-
-impl Drop for RefreshLease {
-    fn drop(&mut self) {
-        finish_refresh(&self.0);
-    }
+    digest.update(identity);
+    format!("v{MODEL_CATALOG_VERSION}-{:x}", digest.finalize())
 }
 
 fn prune_snapshots(snapshots: &mut HashMap<String, ModelCatalogSnapshot>, now: u64) {
@@ -262,45 +220,300 @@ pub fn merge_catalog_models(
     models
 }
 
-fn read_file_unlocked() -> Result<Option<ModelCatalogFile>, AppError> {
-    let path = model_catalog_file_path();
-    if !path.exists() {
-        return Ok(None);
-    }
-    let content = std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
-    let file: ModelCatalogFile =
-        serde_json::from_str(&content).map_err(|e| AppError::json(&path, e))?;
-    if file.version > MODEL_CATALOG_VERSION {
-        return Err(AppError::Config(format!(
-            "model-catalog.json version {} is newer than supported version {}",
-            file.version, MODEL_CATALOG_VERSION
-        )));
-    }
-    if file.version < MODEL_CATALOG_VERSION {
-        // Version 1 stored the raw endpoint as its key and did not include
-        // the model-list override or auth identity. Its entries are unsafe
-        // to reuse; a successful fetch writes the new digest-keyed format.
-        let migrated = ModelCatalogFile::default();
-        write_file_unlocked(&migrated)?;
-        return Ok(Some(migrated));
-    }
-    if file.snapshots.values().any(|snapshot| snapshot.refreshing) {
-        let mut recovered = file;
-        for snapshot in recovered.snapshots.values_mut() {
-            snapshot.refreshing = false;
-        }
-        write_file_unlocked(&recovered)?;
-        return Ok(Some(recovered));
-    }
-    Ok(Some(file))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CatalogFileStamp {
+    size: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(windows)]
+    identity: (u64, [u8; 16]),
+    #[cfg(windows)]
+    changed: i64,
 }
 
-fn write_file_unlocked(file: &ModelCatalogFile) -> Result<(), AppError> {
-    let path = model_catalog_file_path();
-    let mut data = serde_json::to_vec_pretty(file)
-        .map_err(|e| AppError::Config(format!("序列化模型目录缓存失败: {e}")))?;
-    data.push(b'\n');
-    atomic_write(&path, &data)
+impl CatalogFileStamp {
+    fn read(file: &File) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let meta = file.metadata().ok()?;
+        Some(Self {
+            size: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            #[cfg(windows)]
+            identity: crate::config::windows_file_identity(file)?,
+            #[cfg(windows)]
+            changed: windows_change_time(file)?,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn windows_change_time(file: &File) -> Option<i64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the file handle and the writable buffer stay live for this call.
+    let succeeded = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            std::ptr::addr_of_mut!(info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } != 0;
+    (succeeded && info.ChangeTime != 0).then_some(info.ChangeTime)
+}
+
+#[derive(Default)]
+struct CatalogFileCache {
+    path: PathBuf,
+    stamp: Option<CatalogFileStamp>,
+    file: ModelCatalogFile,
+}
+
+impl CatalogFileCache {
+    fn load(&mut self, path: &Path) -> Result<(), AppError> {
+        let mut disk = match File::open(path) {
+            Ok(disk) => disk,
+            Err(error) => {
+                *self = Self::default();
+                return if error.kind() == ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(AppError::io(path, error))
+                };
+            }
+        };
+        let stamp = CatalogFileStamp::read(&disk);
+        if self.path == path && stamp.is_some() && self.stamp == stamp {
+            return Ok(());
+        }
+
+        *self = Self::default();
+        let mut content = String::new();
+        disk.read_to_string(&mut content)
+            .map_err(|error| AppError::io(path, error))?;
+        let file: ModelCatalogFile =
+            serde_json::from_str(&content).map_err(|error| AppError::json(path, error))?;
+        if file.version > MODEL_CATALOG_VERSION {
+            return Err(AppError::Config(format!(
+                "model-catalog.json version {} is newer than supported version {}",
+                file.version, MODEL_CATALOG_VERSION
+            )));
+        }
+        if file.version < MODEL_CATALOG_VERSION {
+            // Version 1 used raw endpoints and omitted the auth identity.
+            drop(disk);
+            return self.save(path);
+        }
+
+        self.file = file;
+        if self
+            .file
+            .snapshots
+            .values()
+            .any(|snapshot| snapshot.refreshing)
+        {
+            for snapshot in self.file.snapshots.values_mut() {
+                snapshot.refreshing = false;
+            }
+            drop(disk);
+            return self.save(path);
+        }
+
+        self.path = path.to_owned();
+        // Unavailable metadata and concurrent writes both require another read.
+        self.stamp = stamp.filter(|stamp| CatalogFileStamp::read(&disk).as_ref() == Some(stamp));
+        Ok(())
+    }
+
+    fn save(&mut self, path: &Path) -> Result<(), AppError> {
+        // The next read obtains contents and metadata from the same handle.
+        // That also covers a failed write or a replacement by another process.
+        self.stamp = None;
+        let mut data = serde_json::to_vec_pretty(&self.file)
+            .map_err(|error| AppError::Config(format!("序列化模型目录缓存失败: {error}")))?;
+        data.push(b'\n');
+        atomic_write(path, &data)
+    }
+
+    fn store(&mut self, path: &Path, mut snapshot: ModelCatalogSnapshot) -> Result<(), AppError> {
+        snapshot.refreshing = false;
+        self.file
+            .snapshots
+            .insert(snapshot.provider_key.clone(), snapshot);
+        prune_snapshots(&mut self.file.snapshots, now_secs());
+        self.save(path)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CatalogTarget {
+    path: PathBuf,
+    key: String,
+}
+
+impl CatalogTarget {
+    fn current(key: String) -> Self {
+        Self {
+            path: get_app_config_dir().join(MODEL_CATALOG_FILE_NAME),
+            key,
+        }
+    }
+}
+
+#[derive(Default)]
+struct CatalogState {
+    disk: CatalogFileCache,
+    refreshes: HashMap<CatalogTarget, watch::Receiver<bool>>,
+}
+
+enum CatalogRequest {
+    Ready(ModelCatalogSnapshot),
+    Refresh {
+        lease: RefreshLease,
+        background: Option<ModelCatalogSnapshot>,
+    },
+    Wait(watch::Receiver<bool>),
+}
+
+impl CatalogState {
+    fn read(&mut self, target: &CatalogTarget) -> Result<Option<ModelCatalogSnapshot>, AppError> {
+        self.disk.load(&target.path)?;
+        Ok(self.disk.file.snapshots.get(&target.key).cloned())
+    }
+
+    fn status(&mut self, target: &CatalogTarget) -> Result<Option<ModelCatalogSnapshot>, AppError> {
+        Ok(self.read(target)?.map(|mut snapshot| {
+            snapshot.refreshing = self.refreshes.contains_key(target);
+            note_interrupted_refresh(&mut snapshot);
+            snapshot
+        }))
+    }
+
+    fn request(
+        &mut self,
+        target: &CatalogTarget,
+        force_refresh: bool,
+        now: u64,
+    ) -> Result<CatalogRequest, AppError> {
+        // Look up the snapshot and reserve the refresh under the same lock.
+        // A request cannot start from a snapshot another caller just replaced.
+        self.disk.load(&target.path)?;
+        let cached = self
+            .disk
+            .file
+            .snapshots
+            .get(&target.key)
+            .filter(|_| !force_refresh)
+            .cloned();
+        if let Some(pending) = self.refreshes.get(target) {
+            if let Some(mut snapshot) = cached {
+                snapshot.refreshing = true;
+                return Ok(CatalogRequest::Ready(snapshot));
+            }
+            return Ok(CatalogRequest::Wait(pending.clone()));
+        }
+
+        let mut background = None;
+        if let Some(mut snapshot) = cached {
+            if !is_expired(&snapshot, now) {
+                return Ok(CatalogRequest::Ready(snapshot));
+            }
+            if cache_is_in_retry_backoff(&snapshot, now) {
+                note_interrupted_refresh(&mut snapshot);
+                return Ok(CatalogRequest::Ready(snapshot));
+            }
+            snapshot.last_attempt_at_secs = now;
+            // Record the attempt before starting background work so the
+            // backoff also applies if the process exits during that work.
+            if self.disk.store(&target.path, snapshot.clone()).is_err() {
+                log::debug!("Could not record model catalog refresh start");
+                snapshot.vendor_error = Some("Could not update model catalog cache".into());
+                return Ok(CatalogRequest::Ready(snapshot));
+            }
+            snapshot.refreshing = true;
+            background = Some(snapshot);
+        }
+
+        let (completion, pending) = watch::channel(false);
+        self.refreshes.insert(target.clone(), pending);
+        Ok(CatalogRequest::Refresh {
+            lease: RefreshLease {
+                target: target.clone(),
+                completion,
+            },
+            background,
+        })
+    }
+}
+
+fn catalog_state() -> Result<MutexGuard<'static, CatalogState>, AppError> {
+    MODEL_CATALOG
+        .lock()
+        .map_err(|error| AppError::Config(format!("模型目录文件锁失败: {error}")))
+}
+
+struct RefreshLease {
+    target: CatalogTarget,
+    completion: watch::Sender<bool>,
+}
+
+impl RefreshLease {
+    fn save_result(
+        self,
+        models_dev: Vec<CatalogModel>,
+        vendor_result: Result<Vec<FetchedModel>, String>,
+    ) -> Result<ModelCatalogSnapshot, AppError> {
+        let mut state = catalog_state()?;
+        state.disk.load(&self.target.path)?;
+        let stale = state
+            .disk
+            .file
+            .snapshots
+            .get(&self.target.key)
+            .filter(|_| vendor_result.is_err())
+            .cloned();
+        let snapshot = build_snapshot(
+            &self.target.key,
+            now_secs(),
+            models_dev,
+            vendor_result,
+            stale,
+        );
+        state.disk.store(&self.target.path, snapshot.clone())?;
+        self.completion.send_replace(true);
+        Ok(snapshot)
+    }
+}
+
+impl Drop for RefreshLease {
+    fn drop(&mut self) {
+        if let Ok(mut state) = catalog_state() {
+            state.refreshes.remove(&self.target);
+        }
+        // Dropping the sender wakes waiters when a refresh exits without saving.
+    }
+}
+
+fn note_interrupted_refresh(snapshot: &mut ModelCatalogSnapshot) {
+    if !snapshot.refreshing
+        && snapshot.vendor_error.is_none()
+        && snapshot.last_attempt_at_secs > snapshot.fetched_at_secs
+    {
+        snapshot.vendor_error = Some("The previous model catalog refresh did not complete".into());
+    }
 }
 
 /// 从本地定价/models.dev 配置中提取兜底模型列表。
@@ -339,43 +552,11 @@ pub fn load_models_dev_fallback(
     Ok(models)
 }
 
-pub fn get_cached_catalog(
-    provider_key_str: &str,
-) -> Result<Option<ModelCatalogSnapshot>, AppError> {
-    let _guard = file_lock()
-        .lock()
-        .map_err(|e| AppError::Config(format!("模型目录文件锁失败: {e}")))?;
-    let file = match read_file_unlocked()? {
-        Some(file) => file,
-        None => return Ok(None),
-    };
-    Ok(file.snapshots.get(provider_key_str).cloned())
-}
-
 pub(crate) fn cached_catalog_status(
     provider_key: &str,
 ) -> Result<Option<ModelCatalogSnapshot>, AppError> {
-    let mut snapshot = get_cached_catalog(provider_key)?;
-    if let Some(snapshot) = &mut snapshot {
-        snapshot.refreshing = refreshing(provider_key);
-    }
-    Ok(snapshot)
-}
-
-pub fn put_cached_catalog(mut snapshot: ModelCatalogSnapshot) -> Result<(), AppError> {
-    // The single-flight marker is process-local state. The cached timestamp
-    // and contents persist, but an interrupted process must never leave a
-    // serialized "refresh in progress" marker behind.
-    snapshot.refreshing = false;
-    let _guard = file_lock()
-        .lock()
-        .map_err(|e| AppError::Config(format!("模型目录文件锁失败: {e}")))?;
-    let mut file = read_file_unlocked()?.unwrap_or_default();
-    file.version = MODEL_CATALOG_VERSION;
-    file.snapshots
-        .insert(snapshot.provider_key.clone(), snapshot);
-    prune_snapshots(&mut file.snapshots, now_secs());
-    write_file_unlocked(&file)
+    let target = CatalogTarget::current(provider_key.to_owned());
+    catalog_state()?.status(&target)
 }
 
 #[derive(Debug, Clone)]
@@ -431,8 +612,7 @@ fn build_snapshot(
 async fn refresh_catalog(
     db: &crate::database::Database,
     params: &FetchCatalogParams,
-    key: &str,
-    stale: Option<ModelCatalogSnapshot>,
+    lease: RefreshLease,
 ) -> Result<ModelCatalogSnapshot, AppError> {
     let models_dev = load_models_dev_fallback(db).unwrap_or_default();
     let user_agent = crate::provider::parse_custom_user_agent(params.custom_user_agent.as_deref())
@@ -448,48 +628,20 @@ async fn refresh_catalog(
         params.request_headers.as_ref(),
     )
     .await;
-    let snapshot = build_snapshot(key, now_secs(), models_dev, vendor_result, stale);
-    put_cached_catalog(snapshot.clone())?;
-    Ok(snapshot)
+    lease.save_result(models_dev, vendor_result)
 }
 
 async fn wait_for_refresh(
-    key: &str,
+    target: &CatalogTarget,
+    mut pending: watch::Receiver<bool>,
     timeout: Duration,
-) -> Result<Option<ModelCatalogSnapshot>, AppError> {
-    let finished = tokio::time::timeout(timeout, async {
-        loop {
-            if !refreshing(key) {
-                return get_cached_catalog(key);
-            }
-            tokio::time::sleep(Duration::from_millis(40)).await;
-        }
-    })
-    .await
-    .map_err(|_| AppError::Config("等待现有模型目录刷新超时".to_string()))?;
-    finished
-}
-
-async fn fetch_or_wait(
-    db: std::sync::Arc<crate::database::Database>,
-    params: FetchCatalogParams,
-    key: String,
-    stale: Option<ModelCatalogSnapshot>,
 ) -> Result<ModelCatalogSnapshot, AppError> {
-    if let Some(_lease) = RefreshLease::claim(&key) {
-        if let Some(current) = get_cached_catalog(&key)? {
-            if snapshot_changed_since(stale.as_ref(), &current) {
-                return Ok(current);
-            }
-        }
-        refresh_catalog(&db, &params, &key, stale).await
-    } else if let Some(snapshot) = wait_for_refresh(&key, Duration::from_secs(30)).await? {
-        Ok(snapshot)
-    } else {
-        Err(AppError::Config(
-            "模型目录刷新尚未完成，请稍后重试".to_string(),
-        ))
-    }
+    let incomplete = || AppError::Config("模型目录刷新尚未完成，请稍后重试".to_string());
+    tokio::time::timeout(timeout, pending.wait_for(|complete| *complete))
+        .await
+        .map_err(|_| AppError::Config("等待现有模型目录刷新超时".to_string()))?
+        .map_err(|_| incomplete())?;
+    catalog_state()?.read(target)?.ok_or_else(incomplete)
 }
 
 pub async fn fetch_catalog_for_provider(
@@ -497,67 +649,62 @@ pub async fn fetch_catalog_for_provider(
     params: FetchCatalogParams,
     force_refresh: bool,
 ) -> Result<ModelCatalogSnapshot, AppError> {
-    let key = provider_key(&params);
-    let cached = get_cached_catalog(&key)?;
-    if !force_refresh {
-        if let Some(mut cached) = cached {
-            if refreshing(&key) {
-                cached.refreshing = true;
-                return Ok(cached);
-            }
-            let now = now_secs();
-            if !is_expired(&cached) {
-                return Ok(cached);
-            }
-            if cache_is_in_retry_backoff(&cached, now) {
-                if cached.vendor_error.is_none()
-                    && cached.last_attempt_at_secs > cached.fetched_at_secs
-                {
-                    cached.vendor_error =
-                        Some("The previous model catalog refresh did not complete".into());
-                    let _ = put_cached_catalog(cached.clone());
-                }
-                return Ok(cached);
-            }
-            if let Some(lease) = RefreshLease::claim(&key) {
-                let now = now_secs();
-                cached.last_attempt_at_secs = now;
-                cached.refreshing = true;
-                // Publish the attempt time before starting the task so a
-                // second window cannot start a parallel refresh.
-                if put_cached_catalog(cached.clone()).is_err() {
-                    log::debug!("Could not record model catalog refresh start");
-                    cached.refreshing = false;
-                    cached.vendor_error = Some("Could not update model catalog cache".into());
-                    return Ok(cached);
-                }
-                let mut response = cached.clone();
-                response.refreshing = true;
-                let task_key = key.clone();
-                let task_params = params.clone();
-                tokio::spawn(async move {
-                    let _lease = lease;
-                    if refresh_catalog(&db, &task_params, &task_key, Some(cached))
-                        .await
-                        .is_err()
-                    {
-                        log::debug!("Background model catalog refresh could not update the cache");
-                    }
-                });
-                return Ok(response);
-            }
-            cached.refreshing = true;
-            return Ok(cached);
+    let target = CatalogTarget::current(provider_key(&params));
+    let request = catalog_state()?.request(&target, force_refresh, now_secs())?;
+    match request {
+        CatalogRequest::Ready(snapshot) => Ok(snapshot),
+        CatalogRequest::Wait(pending) => {
+            wait_for_refresh(&target, pending, Duration::from_secs(30)).await
         }
+        CatalogRequest::Refresh {
+            lease,
+            background: Some(snapshot),
+        } => {
+            tokio::spawn(async move {
+                if refresh_catalog(&db, &params, lease).await.is_err() {
+                    log::debug!("Background model catalog refresh could not update the cache");
+                }
+            });
+            Ok(snapshot)
+        }
+        CatalogRequest::Refresh {
+            lease,
+            background: None,
+        } => refresh_catalog(&db, &params, lease).await,
     }
-
-    // Initial fetches and explicit refreshes share one upstream request.
-    fetch_or_wait(db, params, key, cached).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn target_in(directory: &Path) -> CatalogTarget {
+        CatalogTarget {
+            path: directory.join(MODEL_CATALOG_FILE_NAME),
+            key: provider_key(&cache_params()),
+        }
+    }
+
+    fn vendor_models(id: &str) -> Vec<FetchedModel> {
+        vec![FetchedModel {
+            id: id.into(),
+            owned_by: None,
+        }]
+    }
+
+    fn seed(target: &CatalogTarget, fetched_at_secs: u64, id: &str) {
+        let snapshot = build_snapshot(
+            &target.key,
+            fetched_at_secs,
+            Vec::new(),
+            Ok(vendor_models(id)),
+            None,
+        );
+        CatalogFileCache::default()
+            .store(&target.path, snapshot)
+            .unwrap();
+    }
 
     fn cache_params() -> FetchCatalogParams {
         FetchCatalogParams {
@@ -611,6 +758,112 @@ mod tests {
     }
 
     #[test]
+    fn catalog_key_keeps_safe_v2_entries_and_separates_ambiguous_auth() {
+        let mut params = cache_params();
+        let old_key = |params: &FetchCatalogParams| {
+            let identity = serde_json::to_vec(&(
+                params.base_url.as_str(),
+                params.is_full_url,
+                params.models_url_override.as_deref(),
+                params
+                    .api_format
+                    .as_deref()
+                    .map(|value| value.trim().to_ascii_lowercase()),
+                (!params.api_key.is_empty())
+                    .then(|| Sha256::digest(params.api_key.as_bytes()).to_vec()),
+                params.custom_user_agent.as_deref(),
+                params.request_headers.as_ref(),
+            ))
+            .unwrap();
+            format!("v2-{:x}", Sha256::digest(identity))
+        };
+
+        assert_eq!(provider_key(&params), old_key(&params));
+        for protocol in ["anthropic-messages", "google-generative-ai"] {
+            params.api_format = Some(protocol.into());
+            let direct = provider_key(&params);
+            let ambiguous = old_key(&params);
+            assert_ne!(direct, ambiguous);
+            params.api_format = Some(format!(" {} ", protocol.to_ascii_uppercase()));
+            assert_eq!(old_key(&params), ambiguous);
+            assert_ne!(provider_key(&params), ambiguous);
+            assert_ne!(provider_key(&params), direct);
+        }
+        params.api_key.clear();
+        assert_eq!(provider_key(&params), old_key(&params));
+    }
+
+    #[test]
+    fn catalog_cache_sees_replaced_file_with_same_length_and_modified_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = target_in(dir.path());
+        let now = now_secs();
+        seed(&target, now, "model-first");
+        let mut state = CatalogState::default();
+        assert_eq!(
+            state.read(&target).unwrap().unwrap().models[0].id,
+            "model-first"
+        );
+
+        let replacement = CatalogTarget {
+            path: dir.path().join("replacement.json"),
+            key: target.key.clone(),
+        };
+        seed(&replacement, now, "model-later");
+        let metadata = fs::metadata(&target.path).unwrap();
+        let replacement_file = fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement.path)
+            .unwrap();
+        assert_eq!(metadata.len(), replacement_file.metadata().unwrap().len());
+        replacement_file
+            .set_times(fs::FileTimes::new().set_modified(metadata.modified().unwrap()))
+            .unwrap();
+        drop(replacement_file);
+        fs::rename(&replacement.path, &target.path).unwrap();
+        assert_eq!(
+            fs::metadata(&target.path).unwrap().modified().unwrap(),
+            metadata.modified().unwrap()
+        );
+        assert_eq!(
+            state.read(&target).unwrap().unwrap().models[0].id,
+            "model-later"
+        );
+    }
+
+    #[test]
+    fn catalog_cache_recovers_after_corruption_deletion_and_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = target_in(dir.path());
+        let now = now_secs();
+        seed(&target, now, "model-original");
+        let mut state = CatalogState::default();
+        let mut snapshot = state.read(&target).unwrap().unwrap();
+        let original = fs::read(&target.path).unwrap();
+
+        fs::write(&target.path, b"{").unwrap();
+        assert!(matches!(state.read(&target), Err(AppError::Json { .. })));
+        fs::remove_file(&target.path).unwrap();
+        assert!(state.read(&target).unwrap().is_none());
+        fs::write(&target.path, &original).unwrap();
+        assert_eq!(
+            state.read(&target).unwrap().unwrap().models,
+            snapshot.models
+        );
+
+        fs::remove_file(&target.path).unwrap();
+        fs::create_dir(&target.path).unwrap();
+        snapshot.models[0].id = "model-not-written".into();
+        assert!(state.disk.store(&target.path, snapshot).is_err());
+        fs::remove_dir(&target.path).unwrap();
+        fs::write(&target.path, original).unwrap();
+        assert_eq!(
+            state.read(&target).unwrap().unwrap().models[0].id,
+            "model-original"
+        );
+    }
+
+    #[test]
     fn failed_refresh_retains_successful_models_and_retries_after_backoff() {
         let stale = ModelCatalogSnapshot {
             version: MODEL_CATALOG_VERSION,
@@ -643,7 +896,7 @@ mod tests {
         assert_eq!(failed.fetched_at_secs, stale.fetched_at_secs);
         assert_eq!(failed.last_attempt_at_secs, 20);
         assert_eq!(failed.vendor_error.as_deref(), Some("synthetic offline"));
-        assert!(is_expired(&failed));
+        assert!(is_expired(&failed, 20));
         assert!(cache_is_in_retry_backoff(
             &failed,
             20 + MODEL_CATALOG_RETRY_SECS - 1
@@ -675,26 +928,6 @@ mod tests {
             &stale,
             20 + MODEL_CATALOG_RETRY_SECS
         ));
-    }
-
-    #[test]
-    fn a_newer_snapshot_wins_when_another_initial_fetch_finished_first() {
-        let previous = ModelCatalogSnapshot {
-            version: MODEL_CATALOG_VERSION,
-            fetched_at_secs: 10,
-            provider_key: "synthetic-cache-hash".into(),
-            models: Vec::new(),
-            vendor_error: None,
-            last_attempt_at_secs: 10,
-            refreshing: false,
-        };
-        let mut current = previous.clone();
-        current.fetched_at_secs = 11;
-        current.last_attempt_at_secs = 11;
-
-        assert!(snapshot_changed_since(None, &current));
-        assert!(snapshot_changed_since(Some(&previous), &current));
-        assert!(!snapshot_changed_since(Some(&previous), &previous));
     }
 
     #[test]
@@ -781,14 +1014,106 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_lease_is_single_flight_and_releases_on_drop() {
-        let key = "synthetic-single-flight";
-        let first = RefreshLease::claim(key).expect("first caller claims refresh");
-        assert!(refreshing(key));
-        assert!(RefreshLease::claim(key).is_none());
-        drop(first);
-        assert!(!refreshing(key));
-        assert!(RefreshLease::claim(key).is_some());
+    async fn refresh_shares_result_and_respects_the_original_cache_directory() {
+        let old_dir = tempfile::tempdir().unwrap();
+        let new_dir = tempfile::tempdir().unwrap();
+        let old_target = target_in(old_dir.path());
+        let new_target = target_in(new_dir.path());
+        let now = now_secs();
+        seed(&old_target, now - MODEL_CATALOG_TTL_SECS, "old-directory");
+        seed(&new_target, now, "new-directory");
+
+        let (lease, pending) = {
+            let mut state = catalog_state().unwrap();
+            let CatalogRequest::Refresh {
+                lease,
+                background: Some(stale),
+            } = state.request(&old_target, false, now).unwrap()
+            else {
+                panic!("stale entry should start a background refresh");
+            };
+            assert!(stale.refreshing);
+            let CatalogRequest::Ready(during_refresh) =
+                state.request(&old_target, false, now).unwrap()
+            else {
+                panic!("the second automatic load should share the background refresh");
+            };
+            assert!(during_refresh.refreshing);
+            let CatalogRequest::Wait(pending) = state.request(&old_target, true, now).unwrap()
+            else {
+                panic!("manual refresh should wait for the same request");
+            };
+            assert!(!state.status(&new_target).unwrap().unwrap().refreshing);
+            (lease, pending)
+        };
+        let fresh = lease
+            .save_result(Vec::new(), Ok(vendor_models("updated-old")))
+            .unwrap();
+        let joined = wait_for_refresh(&old_target, pending, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(joined.models, fresh.models);
+
+        let mut state = catalog_state().unwrap();
+        let CatalogRequest::Ready(current) = state.request(&old_target, false, now_secs()).unwrap()
+        else {
+            panic!("the next automatic load should see the completed result");
+        };
+        assert_eq!(current.models[0].id, "updated-old");
+        assert_eq!(
+            state.read(&new_target).unwrap().unwrap().models[0].id,
+            "new-directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_refresh_reports_abandonment_and_permits_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = target_in(dir.path());
+        let now = now_secs();
+        seed(&target, now - MODEL_CATALOG_TTL_SECS, "model-retained");
+        let (lease, pending) = {
+            let mut state = catalog_state().unwrap();
+            let CatalogRequest::Refresh { lease, .. } = state.request(&target, false, now).unwrap()
+            else {
+                panic!("stale entry should start a refresh");
+            };
+            let CatalogRequest::Wait(pending) = state.request(&target, true, now).unwrap() else {
+                panic!("a second refresh should wait for the first");
+            };
+            (lease, pending)
+        };
+        assert!(
+            wait_for_refresh(&target, pending.clone(), Duration::from_millis(5))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("超时")
+        );
+        drop(lease);
+        assert!(wait_for_refresh(&target, pending, Duration::from_secs(1))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("尚未完成"));
+
+        let mut state = catalog_state().unwrap();
+        let saved = state.status(&target).unwrap().unwrap();
+        assert_eq!(saved.models[0].id, "model-retained");
+        assert!(!saved.refreshing);
+        assert!(saved.vendor_error.is_some());
+        let CatalogRequest::Ready(_) = state.request(&target, false, now).unwrap() else {
+            panic!("automatic loads should observe the interruption backoff");
+        };
+        let CatalogRequest::Refresh {
+            lease,
+            background: None,
+        } = state.request(&target, true, now).unwrap()
+        else {
+            panic!("manual retry should take a new lease during backoff");
+        };
+        drop(state);
+        drop(lease);
     }
 
     #[test]
