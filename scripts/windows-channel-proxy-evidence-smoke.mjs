@@ -12,6 +12,8 @@ export async function exerciseChannelProxyEvidence(
   const priorConfig = await cdp.invoke("get_proxy_config_for_app", {
     appType: app,
   });
+  const priorRectifier = await cdp.invoke("get_rectifier_config");
+  let changedRectifier = false;
   assert.ok(prior, "The disposable runner has a saved Codex selection");
   assert.equal((await cdp.invoke("get_proxy_status")).running, false);
   const secret = "fake-passive-evidence-key";
@@ -354,6 +356,18 @@ export async function exerciseChannelProxyEvidence(
       `${label} proxy restart retires the existing completion and status polling sends nothing`,
     );
 
+    // A previous packaged check deliberately leaves encrypted-history repair
+    // enabled. A native continuation uses the original upstream resource.
+    if (priorRectifier.codexResponsesCompatibility) {
+      changedRectifier = true;
+      await cdp.invoke("set_rectifier_config", {
+        config: { ...priorRectifier, codexResponsesCompatibility: false },
+      });
+    }
+    assert.equal(
+      (await cdp.invoke("get_rectifier_config")).codexResponsesCompatibility,
+      false,
+    );
     await cdp.invoke("update_proxy_config_for_app", {
       config: {
         ...priorConfig,
@@ -428,7 +442,8 @@ export async function exerciseChannelProxyEvidence(
     assert.equal(callTerminal.type, "response.completed");
     assert.ok(callTerminal.response.id === toolResponse);
     assert.ok(callTerminal.response.output[0].call_id === call.call_id);
-    assert.equal((await latest()).current.phase, "succeeded");
+    const successfulCall = await latest();
+    assert.equal(successfulCall.current.phase, "succeeded");
     check(
       `${label} native Responses delivers the synthetic function call and arguments with its first terminal`,
     );
@@ -500,6 +515,7 @@ export async function exerciseChannelProxyEvidence(
       finalStatus,
       diagnostics: await cdp.invoke("get_request_diagnostics"),
       missingTerminal,
+      successfulCall,
       successfulResult,
       rejectedResult,
     });
@@ -516,6 +532,7 @@ export async function exerciseChannelProxyEvidence(
       rejectedCursor,
       rejectedCall,
       finalResponse.id,
+      finalResponse.output[0].id,
       finalResponse.output[0].content[0].text,
       "synthetic-private-tool-error",
     ]) {
@@ -536,8 +553,13 @@ export async function exerciseChannelProxyEvidence(
         await cdp.invoke("delete_universal_provider", { id: channel.id });
       await cdp.evaluate("location.reload()");
     } finally {
-      server.closeAllConnections();
-      await new Promise((done) => server.close(done));
+      try {
+        if (changedRectifier)
+          await cdp.invoke("set_rectifier_config", { config: priorRectifier });
+      } finally {
+        server.closeAllConnections();
+        await new Promise((done) => server.close(done));
+      }
     }
   }
 }

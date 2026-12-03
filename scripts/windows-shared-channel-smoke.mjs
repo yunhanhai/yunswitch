@@ -11,6 +11,13 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
   const takeoverKey = "fake-shared-channel-takeover-key";
   const independentCodexModel = "synthetic-codex-ui-model";
   const independentCodexNote = "synthetic Codex UI note";
+  const mcpId = "synthetic_shared";
+  const mcpSpec = {
+    type: "stdio",
+    command: "synthetic-unexecuted-command",
+    args: ["synthetic-argument"],
+  };
+  let ownsMcpFixture = false;
   const requests = [];
   let upstreamHits = 0;
   const upstream = createServer(async (request, response) => {
@@ -97,6 +104,19 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
   const child = async (app) =>
     (await cdp.invoke("get_providers", { app }))[childId(app)];
   const saved = () => cdp.invoke("get_universal_provider", { id: channel.id });
+  async function assertCodexMcp() {
+    const savedMcp = (await cdp.invoke("get_mcp_servers"))[mcpId];
+    assert.equal(savedMcp?.apps.codex, true);
+    assert.deepEqual(savedMcp.server, mcpSpec);
+    const live = await cdp.invoke("read_live_provider_settings", {
+      app: "codex",
+    });
+    const table = live.config.split("[mcp_servers." + mcpId + "]")[1];
+    assert.ok(table, "the enabled MCP server is projected into Codex");
+    const fields = table.split(/^\s*\[/m)[0];
+    assert.match(fields, /^command\s*=\s*"synthetic-unexecuted-command"\s*$/m);
+    assert.match(fields, /^args\s*=\s*\[\s*"synthetic-argument"\s*\]\s*$/m);
+  }
   async function save(provider) {
     const result = await cdp.invoke("save_shared_channel", { provider });
     assert.equal(result.saved, true);
@@ -481,7 +501,7 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
     claude.settingsConfig.env.CI_SYNTHETIC_OPTION = "preserve";
     claude.notes = "synthetic client-specific note";
     claude.meta.requestBudget = { firstByteTimeoutSecs: 17 };
-    codex.settingsConfig.config = `approval_policy = "never"\nsandbox_mode = "workspace-write"\n${codex.settingsConfig.config.replace(/^model\s*=.*$/m, 'model = "synthetic-independent-codex"')}\n\n[mcp_servers.synthetic_shared]\ncommand = "synthetic-unexecuted-command"\nargs = ["synthetic-argument"]\n`;
+    codex.settingsConfig.config = `approval_policy = "never"\nsandbox_mode = "workspace-write"\n${codex.settingsConfig.config.replace(/^model\s*=.*$/m, 'model = "synthetic-independent-codex"')}`;
     codex.notes = "synthetic Codex-specific note";
     codex.meta.requestBudget = { firstByteTimeoutSecs: 19 };
     for (const [app, provider] of [
@@ -495,6 +515,17 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
         config: { ...previous[app].config, autoFailoverEnabled: false },
       });
     }
+    assert.equal((await cdp.invoke("get_mcp_servers"))[mcpId], undefined);
+    ownsMcpFixture = true;
+    await cdp.invoke("upsert_mcp_server", {
+      server: {
+        id: mcpId,
+        name: "CI synthetic Codex MCP server",
+        server: mcpSpec,
+        apps: { codex: true },
+      },
+    });
+    await assertCodexMcp();
     // Current Codex live files contain derived authentication fields. Editing
     // the linked child must use its owned settings, not save that projection.
     const currentLive = await cdp.invoke("read_live_provider_settings", {
@@ -618,6 +649,7 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
     );
     await cdp.invoke("switch_provider", { app: "codex", id: childId("codex") });
     assertCodexConnection(await child("codex"), key, base);
+    await assertCodexMcp();
     await showProviderList();
     check(
       `${label} current linked Codex model, note and advanced options save in the actual UI and survive switching away and back without changing shared authentication`,
@@ -708,10 +740,9 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
       `model = "${independentCodexModel}"`,
       'approval_policy = "never"',
       'sandbox_mode = "workspace-write"',
-      "[mcp_servers.synthetic_shared]",
-      'command = "synthetic-unexecuted-command"',
     ])
       assert.ok(codex.settingsConfig.config.includes(fragment), fragment);
+    await assertCodexMcp();
     assert.equal(codex.notes, independentCodexNote);
     assert.match(
       codex.settingsConfig.config,
@@ -755,6 +786,7 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
     }
     await cdp.invoke("stop_proxy_with_restore");
     started = false;
+    await assertCodexMcp();
     for (const app of apps) {
       const live = await cdp.invoke("read_live_provider_settings", { app });
       assert.ok(
@@ -882,8 +914,13 @@ export async function exerciseSharedChannels(cdp, { check, until, label }) {
       if (channel)
         await cdp.invoke("delete_universal_provider", { id: channel.id });
     } finally {
-      upstream.closeAllConnections();
-      await new Promise((done) => upstream.close(done));
+      try {
+        if (ownsMcpFixture)
+          await cdp.invoke("delete_mcp_server", { id: mcpId });
+      } finally {
+        upstream.closeAllConnections();
+        await new Promise((done) => upstream.close(done));
+      }
     }
   }
 }
