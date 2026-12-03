@@ -209,6 +209,9 @@ export async function exerciseChannelStream(cdp, { check, until, label }) {
       "open stream status",
     );
     const before = requests;
+    await click(
+      '[data-channel-client="codex"] [data-testid="channel-generation-checks"] > summary',
+    );
     await click('[data-testid="generation-prepare-codex-stream"]');
     await until(
       () =>

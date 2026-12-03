@@ -738,11 +738,11 @@ describe("shared channel panel", () => {
     );
     fireEvent.click(
       await screen.findByRole("button", {
-        name: zh.channelWorkbench.retryClient,
+        name: zh.channelWorkbench.syncSaved,
       }),
     );
     const buttons = await screen.findAllByRole("button", {
-      name: zh.channelWorkbench.retryClient,
+      name: zh.channelWorkbench.syncSaved,
     });
     fireEvent.click(buttons[buttons.length - 1]);
     await waitFor(() =>

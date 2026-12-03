@@ -7,9 +7,11 @@ import type {
   SharedChannelApp,
   ChannelChangePreview,
   ChannelStatus,
+  ChannelSyncUndoPreview,
   GenerationPlan,
   VerificationResult,
   SharedChannelSaveResult,
+  SharedChannelLinkApp,
   SharedChannelLinkCandidates,
   SharedChannelLinkRequest,
   SharedChannelLinkPreview,
@@ -257,6 +259,19 @@ export const universalProvidersApi = {
   },
   async status(id: string): Promise<ChannelStatus> {
     return invoke("get_channel_status", { id });
+  },
+  async previewSyncUndo(
+    id: string,
+    appType: SharedChannelLinkApp,
+  ): Promise<ChannelSyncUndoPreview> {
+    return invoke("preview_channel_sync_undo", { id, appType });
+  },
+  async undoSync(
+    id: string,
+    appType: SharedChannelLinkApp,
+    token: string,
+  ): Promise<void> {
+    return invoke("undo_channel_sync", { id, appType, token });
   },
   async retryClient(
     id: string,

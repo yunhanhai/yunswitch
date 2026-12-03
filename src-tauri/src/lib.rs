@@ -1645,6 +1645,8 @@ pub fn run() {
             commands::preview_channel_change,
             commands::apply_channel_change,
             commands::get_channel_status,
+            commands::preview_channel_sync_undo,
+            commands::undo_channel_sync,
             commands::preview_channel_generation,
             commands::run_channel_generation,
             commands::cancel_channel_generation,

@@ -207,6 +207,9 @@ export async function exerciseChannelGeneration(cdp, { check, until, label }) {
       "open explicit generation status",
     );
     const beforeUi = requests.length;
+    await click(
+      '[data-channel-client="codex"] [data-testid="channel-generation-checks"] > summary',
+    );
     await click('[data-testid="generation-prepare-codex"]');
     await until(
       () =>

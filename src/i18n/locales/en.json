@@ -3781,15 +3781,18 @@
     "missing": "Entry missing",
     "sync": "Client sync",
     "takeover": "Client takeover",
-    "evidence": "Proxy request evidence",
+    "evidence": "Proxy request evidence (saved settings)",
     "unknown": "Unknown",
     "takenOver": "Proxy takeover detected",
     "direct": "No takeover detected",
-    "evidenceUnknown": "Unknown for this configuration",
+    "evidenceUnknown": "Unknown for saved settings",
     "evidenceCompleted": {
       "json": "Completed via local proxy · Responses JSON",
       "sse": "Completed via local proxy · Responses SSE"
     },
+    "syncFailedLabel": "Sync failed",
+    "generationChecks": "Generation checks",
+    "syncSaved": "Sync saved settings",
     "syncStates": {
       "notCurrent": "Not selected; client not synchronized",
       "matched": "Connection and model fields match",
@@ -3811,6 +3814,31 @@
     "unlinkImpact": "Keep the original client entry and routing references; only remove the shared binding.",
     "removeImpact": "Remove the channel-generated entry. Current or route-referenced entries cannot be removed.",
     "repair": "View status and repair"
+  },
+  "channelSyncUndo": {
+    "open": "Undo sync…",
+    "title": "Undo {{app}} model sync",
+    "scope": "Restore only the model fields below in the current {{app}} file. YunSwitch retains the saved channel settings for the next sync. The client controls when it reads the file.",
+    "help": "Undo is available from the status card when the latest direct sync changed only model fields. The restore point is available during this YunSwitch session. Review the current and previous values before confirming.",
+    "syncedAt": "Synced {{time}}",
+    "currentValue": "Current file value",
+    "restoredValue": "Restore to",
+    "unset": "Unset",
+    "confirm": "Restore model settings",
+    "restoring": "Restoring model settings…",
+    "previewAgain": "Preview again",
+    "restored": "Previous models restored",
+    "restoredAt": "Client file restored {{time}}. Sync saved settings to apply them again.",
+    "blocked": "The configuration for this restore point changed. Open client configuration to review the current settings.",
+    "haiku": "Default Haiku model",
+    "sonnet": "Default Sonnet model",
+    "opus": "Default Opus model",
+    "errors": {
+      "unavailable": "The restore point for this client is no longer available. Close the preview to see the latest connection status.",
+      "conflict": "Client settings or selection changed, so the restore stopped. Close the preview and check client configuration.",
+      "expired": "The undo preview has expired. Preview again.",
+      "writeFailed": "Could not confirm that the model settings were restored. Check the client file’s permissions and preview again."
+    }
   },
   "channelGeneration": {
     "evidenceTitle": "Upstream generation check",

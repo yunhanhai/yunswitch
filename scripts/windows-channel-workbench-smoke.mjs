@@ -43,6 +43,12 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
   const submit = "[data-testid=shared-channel-submit]";
   const review = "[data-testid=channel-change-preview]";
   const statusToggle = `${card} button[aria-expanded]`;
+  const codexStatus = `${card} [data-channel-client="codex"]`;
+  const claudeStatus = `${card} [data-channel-client="claude"]`;
+  const undoButton = (row) => `${row} [data-testid=channel-sync-undo-open]`;
+  const undoDialog = "[data-testid=channel-sync-undo-dialog]";
+  const undoConfirm = "[data-testid=channel-sync-undo-confirm]";
+  const undoError = `${undoDialog} [role=alert]`;
   const focused = (selector) =>
     cdp.evaluate(
       `document.activeElement?.matches(${JSON.stringify(selector)})`,
@@ -307,6 +313,110 @@ export async function exerciseChannelWorkbench(cdp, { check, until, label }) {
     assert.ok(!rendered.includes(nextKey));
     check(
       `${label} packaged workbench exposes per-client status, unknown evidence and recovery actions`,
+    );
+
+    const beforeModels = {
+      claude: await readFile(claudePath),
+      codex: await readFile(codexPath, "utf8"),
+    };
+    assert.ok((await status()).apps.every((app) => app.syncUndo === undefined));
+    const modelDraft = {
+      ...draft,
+      apiKey: nextKey,
+      models: {
+        claude: { model: "synthetic-claude-model-next" },
+        codex: { model: "synthetic-codex-model-next", reasoningEffort: "low" },
+      },
+    };
+    const modelReview = await preview(modelDraft);
+    const modelResult = await apply(modelDraft, modelReview.token);
+    assert.deepEqual(modelResult.failedApps, []);
+    const appliedCodex = await readFile(codexPath, "utf8");
+    const appliedClaude = await readFile(claudePath);
+    await focus(undoButton(codexStatus));
+    await press("Enter", 13);
+    await until(
+      () => focused(`${undoDialog} h2`),
+      "focus Codex undo preview title",
+    );
+    await until(
+      () =>
+        cdp.evaluate(
+          `!!document.querySelector(${JSON.stringify(undoConfirm)})`,
+        ),
+      "show the Codex model diff",
+    );
+    const undoText = await cdp.evaluate(
+      `document.querySelector(${JSON.stringify(undoDialog)}).innerText`,
+    );
+    assert.match(undoText, /synthetic-codex-model-next/);
+    assert.match(undoText, /synthetic-codex(\s|$)/);
+    assert.ok(
+      !undoText.includes(nextKey) && !undoText.includes(channel.baseUrl),
+    );
+    await cdp.screenshot(
+      `${label.replaceAll(" ", "-")}-channel-undo-preview.png`,
+    );
+    await press("Escape", 27);
+    await until(
+      () => focused(undoButton(codexStatus)),
+      "focus the undo trigger after cancelling",
+    );
+    assert.equal(await readFile(codexPath, "utf8"), appliedCodex);
+    assert.deepEqual(await readFile(claudePath), appliedClaude);
+    check(
+      `${label} keyboard undo preview redacts connection details and Escape writes nothing`,
+    );
+
+    await press("Enter", 13);
+    await focus(undoConfirm);
+    await press("Enter", 13);
+    const reapply = `${codexStatus} [data-testid=channel-sync-retry]`;
+    await until(() => focused(reapply), "focus saved sync after Codex restore");
+    assert.match(
+      await readFile(codexPath, "utf8"),
+      /^model = "synthetic-codex"$/m,
+    );
+    assert.notEqual(beforeModels.codex, appliedCodex);
+    assert.deepEqual(await readFile(claudePath), appliedClaude);
+    assert.notDeepEqual(beforeModels.claude, appliedClaude);
+    assert.deepEqual(
+      (await cdp.invoke("get_universal_provider", { id: channel.id })).models,
+      modelDraft.models,
+    );
+    const restored = (await status()).apps.find((app) => app.app === "codex");
+    assert.equal(restored.syncUndo.state, "restored");
+    assert.equal(restored.sync, "drifted");
+    assert.equal(restored.evidence.state, "unknown");
+    await cdp.screenshot(
+      `${label.replaceAll(" ", "-")}-channel-undo-restored.png`,
+    );
+    check(
+      `${label} Codex undo restores the prior local model and preserves Claude and the saved channel`,
+    );
+
+    await focus(undoButton(claudeStatus));
+    await press("Enter", 13);
+    await focus(undoConfirm);
+    const changedClaude = JSON.parse(appliedClaude);
+    changedClaude.permissions = { defaultMode: "default" };
+    const externalClaude = JSON.stringify(changedClaude, null, 2) + "\n";
+    await writeFile(claudePath, externalClaude);
+    await press("Enter", 13);
+    await until(() => focused(undoError), "focus the external-edit error");
+    assert.equal(await readFile(claudePath, "utf8"), externalClaude);
+    const conflict = (await status()).apps.find((app) => app.app === "claude");
+    assert.equal(conflict.syncUndo.state, "conflict");
+    await cdp.screenshot(
+      `${label.replaceAll(" ", "-")}-channel-undo-conflict.png`,
+    );
+    await press("Escape", 27);
+    await until(
+      () => focused(`${claudeStatus} [data-testid=channel-sync-retry]`),
+      "focus client sync after undo is blocked",
+    );
+    check(
+      `${label} Claude undo detects a concurrent external file edit and preserves it`,
     );
   } finally {
     if (blocked) await rmdir(claudePath);
