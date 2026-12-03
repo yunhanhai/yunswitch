@@ -31,10 +31,11 @@ export function ChannelWorkbenchHelp() {
           <DialogTitle>{t("channelWorkbench.help")}</DialogTitle>
           <DialogDescription>{t("channelWorkbench.intro")}</DialogDescription>
         </DialogHeader>
-        <div className="space-y-4 overflow-y-auto px-6 pb-6 text-sm leading-relaxed">
+        <div className="space-y-4 overflow-y-auto px-6 py-5 text-sm leading-relaxed">
           <p>{t("channelWorkbench.helpConnect")}</p>
           <p>{t("channelWorkbench.changeScope")}</p>
           <p>{t("channelWorkbench.helpStatus")}</p>
+          <p>{t("channelSyncUndo.help")}</p>
           <p>{t("channelWorkbench.helpEvidence")}</p>
         </div>
         <DialogFooter>

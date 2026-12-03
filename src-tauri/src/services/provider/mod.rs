@@ -2,6 +2,7 @@
 //!
 //! Handles provider CRUD operations, switching, and configuration management.
 
+mod channel_sync_undo;
 mod channel_verification;
 mod channel_workbench;
 mod endpoints;
@@ -108,6 +109,7 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 /// Provider business logic service
 pub struct ProviderService;
 
+pub use channel_sync_undo::{ChannelSyncUndoError, ChannelSyncUndoPreview, ChannelSyncUndoStore};
 pub(crate) use channel_verification::proxy_evidence as codex_proxy_evidence;
 pub use channel_verification::{
     ChannelVerificationStore, GenerationPlan, VerificationEvidence, VerificationMode,
@@ -5349,6 +5351,12 @@ impl ProviderService {
                     // Only backfill when switching to a different provider
                     if let Ok(live_config) = read_live_settings(app_type.clone()) {
                         if let Some(mut current_provider) = providers.get(&current_id).cloned() {
+                            let live_config = channel_sync_undo::live_settings_for_backfill(
+                                state,
+                                &app_type,
+                                &current_provider,
+                                live_config,
+                            );
                             // 切走前先把 live 里的可共享改动（含用户直接在应用内
                             // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
                             // 详见 sync_common_config_snippet_from_live 的文档。
@@ -5478,6 +5486,10 @@ impl ProviderService {
                 provider,
                 preflighted_provider.as_ref(),
             )?;
+        }
+
+        if use_managed_codex_transaction {
+            channel_sync_undo::clear_after_live_write(state, &app_type);
         }
 
         // A material-less official Codex provider gets a config-only live

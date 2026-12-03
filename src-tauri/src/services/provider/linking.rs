@@ -709,9 +709,10 @@ impl ProviderService {
             }
             // An acknowledged or lost reply may be retried. Project the latest
             // stored children; never reapply the preview's old key or models.
+            let result = Self::project_shared_children(state, &request.channel_id, sources.into())?;
             return Ok(SharedChannelLinkResult {
                 channel_id: request.channel_id,
-                result: Self::project_shared_children(state, sources.into())?,
+                result,
             });
         }
         verify_proof(&request, &token, Some(&sources))?;
@@ -739,9 +740,10 @@ impl ProviderService {
             .db
             .link_shared_channel_children(&channel, &sources, &children)
             .map_err(|_| link_failed())?;
+        let result = Self::project_shared_children(state, &request.channel_id, children)?;
         Ok(SharedChannelLinkResult {
             channel_id: request.channel_id,
-            result: Self::project_shared_children(state, children)?,
+            result,
         })
     }
 }

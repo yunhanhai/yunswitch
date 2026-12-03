@@ -3,7 +3,10 @@
 use super::shared_channel::{
     apps, child, codex_document, codex_provider_id, merge_child, validate,
 };
-use super::{codex_proxy_evidence, live, AppType, ProviderService, SharedChannelSaveResult};
+use super::{
+    channel_sync_undo, codex_proxy_evidence, live, AppType, ProviderService,
+    SharedChannelSaveResult,
+};
 use crate::error::AppError;
 use crate::provider::{Provider, UniversalProvider};
 use crate::proxy::diagnostics::ProxyCompletion;
@@ -53,6 +56,8 @@ pub struct ChannelAppStatus {
     evidence: ProxyEvidence,
     generation: super::VerificationEvidence,
     stream_generation: super::VerificationEvidence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync_undo: Option<channel_sync_undo::ChannelSyncUndoStatus>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -66,7 +71,10 @@ fn safe_error() -> AppError {
     AppError::Message("channel_workbench.preview_again".into())
 }
 
-fn current_readonly(state: &AppState, app: &AppType) -> Result<Option<String>, AppError> {
+pub(super) fn current_readonly(
+    state: &AppState,
+    app: &AppType,
+) -> Result<Option<String>, AppError> {
     if let Some(local) = crate::settings::get_current_provider(app) {
         if state.db.get_provider_by_id(&local, app.as_str())?.is_some() {
             return Ok(Some(local));
@@ -394,7 +402,7 @@ impl ProviderService {
             .db
             .get_provider_by_id(&channel.child_id(app), app)?
             .ok_or_else(safe_error)?;
-        Self::project_shared_children(state, vec![(app.into(), provider)])
+        Self::project_shared_children(state, id, vec![(app.into(), provider)])
     }
 
     pub fn channel_status(state: &AppState, id: &str) -> Result<ChannelStatus, AppError> {
@@ -457,6 +465,9 @@ impl ProviderService {
                     codex_proxy_evidence::current(&state.db, &channel, provider, revision)
                 });
             }
+            let sync_undo = (current && provider.is_some() && takeover == Some(false))
+                .then(|| channel_sync_undo::status(state, &app, &channel.id, &id))
+                .flatten();
             statuses.push(ChannelAppStatus {
                 app: app.as_str().into(),
                 provider_id: id,
@@ -471,6 +482,7 @@ impl ProviderService {
                     &channel.id,
                     app.as_str(),
                 ),
+                sync_undo,
             });
         }
         let (proxy_running, completion) =

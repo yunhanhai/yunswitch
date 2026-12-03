@@ -858,6 +858,16 @@ impl Database {
         Ok(count > 0)
     }
 
+    /// Inspect ownership without loading the contents of the live backup.
+    pub(crate) fn has_live_backup_for_app(&self, app_type: &str) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM proxy_live_backup WHERE app_type = ?1)",
+            [app_type],
+            |row| row.get(0),
+        )?)
+    }
+
     /// 获取 Live 配置备份
     pub async fn get_live_backup(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
         let conn = lock_conn!(self.conn);
