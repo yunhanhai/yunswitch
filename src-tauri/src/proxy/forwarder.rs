@@ -3111,16 +3111,23 @@ impl RequestForwarder {
                 "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
             );
             let (client, client_revision) = super::http_client::get_with_revision();
-            let observation = if !needs_transform
-                && !codex_responses_to_chat
-                && !codex_responses_to_anthropic
-                && !codex_official_auth_passthrough
-                && !is_full_url
-            {
-                extensions.get::<Observation>().zip(client_revision)
-            } else {
-                None
-            };
+            let observation = extensions
+                .get::<Observation>()
+                .zip(client_revision)
+                .filter(|_| {
+                    // Codex can send a dedicated compaction request to /responses.
+                    // Check the final outgoing input, including any body overrides.
+                    !needs_transform
+                        && !codex_responses_to_chat
+                        && !codex_responses_to_anthropic
+                        && !codex_official_auth_passthrough
+                        && !is_full_url
+                        && !filtered_body["input"].as_array().is_some_and(|items| {
+                            items
+                                .iter()
+                                .any(|item| item["type"] == "compaction_trigger")
+                        })
+                });
             let mut request = client.request(method.clone(), &url);
             if request_is_streaming {
                 // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor

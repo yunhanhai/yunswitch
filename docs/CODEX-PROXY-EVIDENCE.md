@@ -6,7 +6,7 @@
 
 ## 记录条件
 
-- 仅观察从 TCP 回环地址进入普通 Codex Responses 路由的 POST。实际发送给上游的地址（含查询）、Bearer 鉴权和最终模型须匹配渠道的有效保存配置。已显式关联的原 ID 与旧版生成 ID 均可匹配。重定向、替代鉴权、官方或托管账号、协议转换和 compact 路径的归因为未知。
+- 仅观察从 TCP 回环地址进入普通 Codex Responses 路由的 POST。实际发送给上游的地址（含查询）、Bearer 鉴权和最终模型须匹配渠道的有效保存配置。已显式关联的原 ID 与旧版生成 ID 均可匹配。重定向、替代鉴权、官方或托管账号和协议转换的归因为未知。专用 `/responses/compact` 路径和最终出站输入带有 `compaction_trigger` 的请求完成后，工作台保留已有完成时间。压缩操作的完成结果可从请求诊断查看。
 - 使用实际产生响应的尝试。JSON 要有完整的 `response` 对象与 `completed` 状态。SSE 要有明确且一致的 `response.completed` 终态。终态交付给本地 HTTP 层之前断开、只有首段、缺失终态或已观察到协议冲突时，该请求不会产生完成记录。当前配置没有可关联的完成记录时显示「未知」。
 - 证据沿用现有诊断的内存历史，最多涵盖 64 条近期已结束请求，最长保留 15 分钟。渠道保存修订或出站 HTTP 客户端配置变化会使旧证据失效，改回原值也需要新的完成记录。当前供应商的指针更新与渠道保存修订分开。停止或重启代理即清除完成证据。
 - 工作台仅返回完成时间与响应形式。代理保留内部 HMAC 证明，凭据、地址查询值、请求与响应正文、会话标识及上游错误原文均不进入工作台证据或诊断导出。
@@ -62,4 +62,17 @@
 
 验收脚本提交为 `1d6197a8048323f09955876552a587939ed7c00f`。干净 Windows x64 runner 复用 `b1b10de2588fbe1729b2b4ad350cb0612351f647` 构建的原便携 ZIP 与 MSI，从公开 `.8` 升级的场景也完成复验。共 **313 项通过**，其中新增两种安装形态各一项续接检查。已核对包、运行 EXE、构建标识和随包许可。脚本语法、格式、本机回环试跑和独立审查通过。[原包构建](https://github.com/yunhanhai/yunswitch/actions/runs/47149461496) · [Windows 实包复验](https://github.com/yunhanhai/yunswitch/actions/runs/47268974471)
 
-在 **YunSwitch prerelease** 或 **YunSwitch Windows package recheck** 中启用 `verify_codex_cli` 可复验。结论适用于固定 Windows x64 CLI、原生 HTTP Responses SSE 和两轮合成会话。触发上下文压缩的长会话、真实供应商、其他 CLI 版本及协议组合仍待验证。
+本次结果覆盖固定 Windows x64 CLI、原生 HTTP Responses SSE 和两轮合成会话。上下文压缩的独立场景见下节。
+
+## 实际 Codex CLI 压缩后续接
+
+2026-12-04，使用官方 Codex CLI `0.162.1`、虚构密钥和回环上游。验收在临时配置中显式启用远程压缩 v2，通过合成用量触发一次压缩。CLI 将含 `compaction_trigger` 的请求发往普通 `/v1/responses`，与后续生成共用端点。修复前，压缩响应会提前刷新工作台的「最近完成的请求」时间。现在按最终出站输入判断，供应商请求覆盖加入压缩标记时也适用。
+
+- 压缩请求携带本轮用户消息、工具调用和匹配的结果。压缩后的第一次请求含原样传递的 `compaction` 项及保留的用户消息。CLI 总共执行一次工具，收到最终文本并报告该轮完成。
+- 压缩响应在请求诊断中记录成功，工作台保留此前的完成时间。后续生成到达终态时，工作台更新该时间。后续请求收到 HTTP 503 时，代理只发送一次并保留上一条完成记录，CLI 报告失败。请求诊断提供 HTTP 状态和停止恢复的原因。验收检查了密钥、压缩内容、工具内容、会话 ID 及原始错误不会出现在工作台证据和诊断记录中。
+
+产品和验收脚本提交为 `931a6632dc5a4fe24ee8eb520f15c151bf29f53b`。本机代理回归首轮 1635 项通过，既有 Alpha Search 用例发生回环连接中止，串行复跑 1636 项全部通过。严格 Clippy、Rustfmt、TypeScript、脚本格式与语法、46 项前端定向测试和 5 项 CLI 回环检查通过。Chromium 使用合成 IPC 检查了四语、深浅色、900／460／320 CSS px、长名称及键盘打开诊断。
+
+干净 Windows x64 runner 的新便携包和公开 `.8` 升级 MSI 共 **317 项通过**，两种安装形态各新增一组正常续接和一组 503 检查。核对了归档摘要、包校验文件、运行 EXE、内置构建来源及随包许可，并回读两种包的完成和未知状态截图。13 份验收日志与 JSON 未检出所检查的合成敏感字段。[源码 CI](https://github.com/yunhanhai/yunswitch/actions/runs/47278069727) · [Windows 实包](https://github.com/yunhanhai/yunswitch/actions/runs/47278064035)
+
+在 **YunSwitch prerelease** 或 **YunSwitch Windows package recheck** 中启用 `verify_codex_cli` 可复验。证据覆盖固定 Windows x64 CLI、原生 HTTP Responses SSE、远程压缩 v2、一次合成压缩及关闭加密历史兼容的场景。真实供应商生成压缩摘要的质量、多次压缩、其他版本或协议组合仍待验证。

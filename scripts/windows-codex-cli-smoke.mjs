@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const runFile = promisify(execFile);
@@ -20,6 +21,13 @@ const prompt = "Call the local uppercase fixture once.";
 const answer = "Synthetic CLI tool round trip complete.";
 const followupPrompt = "Report the earlier fixture result without a tool call.";
 const followupAnswer = "Synthetic CLI session resume complete.";
+const compactAnswer = "Synthetic post-compaction response complete.";
+const compactError = "Synthetic post-compaction upstream error.";
+const compactUsage = {
+  input_tokens: 50_000,
+  output_tokens: 50,
+  total_tokens: 50_050,
+};
 const credential = "fake-codex-cli-upstream-key";
 const cliVersion = "0.162.1";
 const cliSha256 =
@@ -140,7 +148,7 @@ function handleMcp(body, response, turn) {
   }
 }
 
-function respond(response, id, item, omitTerminal = false) {
+function respond(response, id, item, { omitTerminal = false, usage } = {}) {
   const final = item.type === "message";
   response.writeHead(200, { "content-type": "text/event-stream" });
   const send = (type, fields) =>
@@ -150,14 +158,15 @@ function respond(response, id, item, omitTerminal = false) {
   send("response.created", {
     response: { id, object: "response", status: "in_progress", output: [] },
   });
-  send("response.output_item.added", {
-    output_index: 0,
-    item: {
-      ...item,
-      status: "in_progress",
-      ...(final ? { content: [] } : { arguments: "" }),
-    },
-  });
+  if (item.type !== "compaction")
+    send("response.output_item.added", {
+      output_index: 0,
+      item: {
+        ...item,
+        status: "in_progress",
+        ...(final ? { content: [] } : { arguments: "" }),
+      },
+    });
   if (final)
     send("response.output_text.delta", {
       item_id: item.id,
@@ -174,6 +183,7 @@ function respond(response, id, item, omitTerminal = false) {
         status: "completed",
         output: [item],
         end_turn: final,
+        ...(usage && { usage }),
       },
     });
   response.end();
@@ -190,7 +200,7 @@ function respondWithMessage(response, id, text, omitTerminal) {
       status: "completed",
       content: [{ type: "output_text", text, annotations: [] }],
     },
-    omitTerminal,
+    { omitTerminal },
   );
 }
 
@@ -202,6 +212,44 @@ function textMessageIndex(input, role, text) {
       item.role === role &&
       item.content?.some((part) => part.type === type && part.text === text),
   );
+}
+
+async function respondAfterCompaction(body, response, turn, readEvidence) {
+  const { checkpoint, rejectContinuation } = turn.compaction;
+  const history = body.input;
+  assert.ok(
+    Array.isArray(history),
+    "post-compaction request needs explicit history",
+  );
+  const checkpoints = history.filter((item) => item.type === "compaction");
+  const userMessage = textMessageIndex(history, "user", prompt);
+  assert.ok(
+    body.previous_response_id == null &&
+      body.conversation == null &&
+      checkpoints.length === 1 &&
+      checkpoints[0].encrypted_content === checkpoint &&
+      userMessage >= 0 &&
+      userMessage < history.indexOf(checkpoints[0]) &&
+      !history.some((item) =>
+        [
+          "compaction_trigger",
+          "function_call",
+          "function_call_output",
+        ].includes(item.type),
+      ),
+    "post-compaction request retains the user message and the exact checkpoint",
+  );
+  assert.deepEqual(
+    await readEvidence(turn.firstSentAt),
+    turn.toolEvidence,
+    "a dedicated compaction response must not update workbench evidence",
+  );
+  turn.continuationSentAt = Date.now();
+  if (rejectContinuation) {
+    json(response, 503, { error: { message: compactError } });
+    return;
+  }
+  respondWithMessage(response, "after_compact_" + turn.id, compactAnswer);
 }
 
 async function handleResponses(request, body, response, turn, readEvidence) {
@@ -227,15 +275,28 @@ async function handleResponses(request, body, response, turn, readEvidence) {
       "CLI discovered the configured MCP tool",
     );
     turn.firstSentAt = Date.now();
-    respond(response, "resp_tool_" + turn.id, {
-      id: "fc_" + turn.id,
-      type: "function_call",
-      call_id: callId,
-      namespace,
-      name: toolName,
-      arguments: JSON.stringify({ value: turn.input }),
-      status: "completed",
-    });
+    respond(
+      response,
+      "resp_tool_" + turn.id,
+      {
+        id: "fc_" + turn.id,
+        type: "function_call",
+        call_id: callId,
+        namespace,
+        name: toolName,
+        arguments: JSON.stringify({ value: turn.input }),
+        status: "completed",
+      },
+      { usage: turn.compaction ? compactUsage : undefined },
+    );
+    return;
+  }
+  if (
+    turn.compaction &&
+    turn.requests === 3 &&
+    turn.compaction.requests === 1
+  ) {
+    await respondAfterCompaction(body, response, turn, readEvidence);
     return;
   }
   assert.equal(
@@ -272,6 +333,29 @@ async function handleResponses(request, body, response, turn, readEvidence) {
       ),
     "the upstream receives the string actually produced by the tool",
   );
+  if (turn.compaction) {
+    const triggers = body.input.filter(
+      (item) => item.type === "compaction_trigger",
+    );
+    assert.ok(
+      triggers.length === 1 &&
+        body.input.at(-1) === triggers[0] &&
+        body.input.indexOf(call[0]) < body.input.indexOf(outputs[0]) &&
+        textMessageIndex(body.input, "user", prompt) >= 0,
+      "the compaction request carries the current user message and completed tool exchange",
+    );
+    turn.compaction.requests += 1;
+    turn.toolEvidence = await readEvidence(turn.firstSentAt);
+    // Separate the tool and compaction timestamps even when both requests are fast.
+    await delay(25);
+    assert.ok(Date.now() > turn.toolEvidence.completedAt);
+    respond(response, "resp_compact_" + turn.id, {
+      id: "cmp_" + turn.id,
+      type: "compaction",
+      encrypted_content: turn.compaction.checkpoint,
+    });
+    return;
+  }
   if (turn.resuming) {
     const history = body.input;
     const firstUser = textMessageIndex(history, "user", prompt);
@@ -295,8 +379,7 @@ async function handleResponses(request, body, response, turn, readEvidence) {
   turn.toolEvidence = await readEvidence(turn.firstSentAt);
   // Use different millisecond timestamps for the tool and final responses.
   // Otherwise an incorrect completion update could compare equal in the failure case.
-  if (Date.now() <= turn.toolEvidence.completedAt)
-    await new Promise((done) => setTimeout(done, 10));
+  if (Date.now() <= turn.toolEvidence.completedAt) await delay(10);
   turn.finalSentAt = Date.now();
   respondWithMessage(response, "final_" + turn.id, answer, turn.omitTerminal);
 }
@@ -307,7 +390,7 @@ async function runCodex(
   clientDir,
   origin,
   providerId,
-  { persist, resumeThreadId },
+  { persist, resumeThreadId, compact },
 ) {
   const overrides = {
     project_root_markers: [".fixture-root"],
@@ -344,6 +427,12 @@ async function runCodex(
     [`mcp_servers.${serverName}.startup_timeout_sec`]: 5,
     [`mcp_servers.${serverName}.tool_timeout_sec`]: 5,
     [`mcp_servers.${serverName}.tools.${toolName}.approval_mode`]: "auto",
+    ...(compact && {
+      model_context_window: 128_000,
+      model_auto_compact_token_limit: 32_000,
+      model_post_turn_compact_threshold_percent: 0,
+      [`model_providers.${providerId}.capabilities.remote_compaction`]: "v2",
+    }),
   };
   const profile = join(root, "profile");
   const temp = join(root, "temp");
@@ -434,8 +523,8 @@ function checkCompletedTurn(code, events, expectedText) {
   );
 }
 
-function checkRedaction(rows, evidence, turn, threadId) {
-  const safeExport = JSON.stringify({ rows, evidence });
+function checkRedaction(diagnostics, evidence, turn, threadId) {
+  const safeExport = JSON.stringify({ diagnostics, evidence });
   assert.ok(
     [
       credential,
@@ -449,6 +538,9 @@ function checkRedaction(rows, evidence, turn, threadId) {
       toolName,
       "PROXY_MANAGED",
       ...(threadId ? [threadId] : []),
+      ...(turn.compaction
+        ? [turn.compaction.checkpoint, compactAnswer, compactError]
+        : []),
     ].every((value) => !safeExport.includes(value)),
     "workbench and diagnostics expose only redacted information",
   );
@@ -734,6 +826,82 @@ export async function exerciseCodexCli(
           {
             cliVersion,
             followupResponses: resumedRows.length,
+            toolCalls: turn.toolCalls,
+          },
+        );
+      }
+    }
+
+    for (const rejectContinuation of [false, true]) {
+      const { recent } = await cdp.invoke("get_request_diagnostics");
+      const existingIds = new Set(recent.map((request) => request.id));
+      const id = randomUUID();
+      turn = {
+        id,
+        input: "fixture-" + id,
+        requests: 0,
+        toolCalls: 0,
+        compaction: {
+          requests: 0,
+          checkpoint: "synthetic-checkpoint-" + id,
+          rejectContinuation,
+        },
+      };
+      const { code, events } = await runCodex(
+        executable,
+        root,
+        clientDir,
+        origin,
+        providerId,
+        { persist: false, compact: true },
+      );
+      assert.equal(fault, undefined);
+      assert.equal(unexpectedRequests, 0);
+      assert.equal(turn.requests, 3);
+      assert.equal(turn.compaction.requests, 1);
+      assert.equal(turn.toolCalls, 1);
+
+      const rows = await waitForDiagnostics(existingIds, 3);
+      assert.equal(rows.length, 3);
+      assert.ok(rows.every((row) => row.attempts === 1));
+      assert.ok(
+        rows.slice(1).every((row) => row.current.phase === "succeeded"),
+      );
+      const evidence = await readEvidence();
+      const threadId = events.find(
+        (event) => event.type === "thread.started",
+      )?.thread_id;
+      const detail = await cdp.invoke("get_request_diagnostic_detail", {
+        id: rows[0].id,
+      });
+      assert.ok(detail, "the final request has a diagnostic detail");
+      checkRedaction({ rows, detail }, evidence, turn, threadId);
+
+      if (rejectContinuation) {
+        assert.notEqual(code, 0);
+        assert.ok(events.some((event) => event.type === "turn.failed"));
+        assert.ok(!events.some((event) => event.type === "turn.completed"));
+        assert.equal(rows[0].current.phase, "failed");
+        assert.equal(rows[0].current.error?.httpStatus, 503);
+        assert.equal(rows[0].current.recoveryStopReason, "statefulRequest");
+        assert.deepEqual(evidence, turn.toolEvidence);
+        check(
+          `${label} a rejected post-compaction Codex request is sent once and preserves prior evidence`,
+          { attempts: rows[0].attempts, httpStatus: 503 },
+        );
+      } else {
+        checkCompletedTurn(code, events, compactAnswer);
+        assert.equal(rows[0].current.phase, "succeeded");
+        assert.equal(evidence.state, "completed");
+        assert.equal(evidence.transport, "sse");
+        assert.ok(evidence.completedAt >= turn.continuationSentAt);
+        assert.ok(evidence.completedAt > turn.toolEvidence.completedAt);
+        check(
+          `${label} real Codex CLI consumes a final response after context compaction`,
+          {
+            cliVersion,
+            responses: turn.requests,
+            compactions: turn.compaction.requests,
             toolCalls: turn.toolCalls,
           },
         );
