@@ -239,6 +239,159 @@ async fn diagnostics_explain_stateful_protection_and_effective_stream_budget() {
 }
 
 #[tokio::test]
+async fn stateful_codex_body_override_stops_same_provider_retry_and_failover() {
+    let (base, hits, upstream) = spawn_flaky_upstream(usize::MAX).await;
+    let (backup_base, backup_hits, backup) = spawn_flaky_upstream(usize::MAX).await;
+    let mut provider = codex_api_provider("primary", &base);
+    provider.meta = Some(ProviderMeta {
+        local_proxy_request_overrides: Some(LocalProxyRequestOverrides {
+            body: Some(json!({"previous_response_id":"synthetic-response-reference"})),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let mut fwd = test_forwarder(Duration::from_secs(3), Duration::from_secs(3))
+        .with_same_provider_retry(2, 1, 1);
+    fwd.max_attempts = 2;
+    let row = failure_diagnostic(
+        &fwd,
+        AppType::Codex,
+        json!({"model":"synthetic","input":"synthetic"}),
+        vec![provider, codex_api_provider("backup", &backup_base)],
+    )
+    .await;
+    upstream.abort();
+    backup.abort();
+    assert_eq!(
+        (
+            hits.load(Ordering::SeqCst),
+            backup_hits.load(Ordering::SeqCst)
+        ),
+        (1, 0),
+        "upstream attempts (primary, backup)"
+    );
+    assert_eq!(row["attempts"], 1);
+    assert_eq!(row["current"]["error"]["httpStatus"], 503);
+    assert_eq!(row["current"]["recoveryStopReason"], "statefulRequest");
+    assert!(!row.to_string().contains("synthetic-response-reference"));
+}
+
+#[tokio::test]
+async fn stateful_codex_body_override_still_blocks_recovery_after_explicit_timeout() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let observed = hits.clone();
+    let (base, upstream) = serve(axum::Router::new().fallback(
+        move |axum::Json(body): axum::Json<Value>| {
+            let observed = observed.clone();
+            async move {
+                assert_eq!(body["background"], true);
+                observed.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<StatusCode>().await
+            }
+        },
+    ))
+    .await;
+    let (backup_base, backup_hits, backup) = spawn_flaky_upstream(usize::MAX).await;
+    let mut provider = codex_api_provider("primary", &base);
+    provider.meta = Some(ProviderMeta {
+        local_proxy_request_overrides: Some(LocalProxyRequestOverrides {
+            body: Some(json!({"background": true})),
+            ..Default::default()
+        }),
+        request_budget: Some(ProviderRequestBudget {
+            first_byte_timeout_secs: Some(1),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let mut fwd = test_forwarder(Duration::from_secs(3), Duration::from_secs(3))
+        .with_same_provider_retry(2, 1, 1);
+    fwd.max_attempts = 2;
+    let row = failure_diagnostic(
+        &fwd,
+        AppType::Codex,
+        json!({"model":"synthetic","input":"synthetic","stream":true}),
+        vec![provider, codex_api_provider("backup", &backup_base)],
+    )
+    .await;
+    upstream.abort();
+    backup.abort();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(backup_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(row["attempts"], 1);
+    assert_eq!(row["current"]["error"]["class"], "timeout");
+    assert_eq!(row["current"]["recoveryStopReason"], "statefulRequest");
+}
+
+#[tokio::test]
+async fn stateful_codex_requests_stop_before_redirecting() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let redirected = Arc::new(AtomicUsize::new(0));
+    let observed = hits.clone();
+    let redirected_observed = redirected.clone();
+    let (base, upstream) = serve(
+        axum::Router::new()
+            .route(
+                "/redirected",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                    redirected_observed.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(body["temperature"], 0.2);
+                    axum::Json(json!({"object":"response","status":"completed","output":[]}))
+                }),
+            )
+            .fallback(move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+                async {
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [("location", "/redirected")],
+                    )
+                }
+            }),
+    )
+    .await;
+    let fwd = test_forwarder(Duration::from_secs(3), Duration::from_secs(3));
+    let mut provider = codex_api_provider("primary", &base);
+    let mut set_overrides = |body| {
+        provider.meta = Some(ProviderMeta {
+            local_proxy_request_overrides: Some(LocalProxyRequestOverrides {
+                body: Some(body),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        provider.clone()
+    };
+    for (body, overrides) in [
+        (
+            json!({"model":"synthetic","input":"synthetic"}),
+            json!({"previous_response_id":"synthetic-resource"}),
+        ),
+        (
+            json!({"model":"synthetic","input":"synthetic","previous_response_id":"synthetic-resource"}),
+            json!({"previous_response_id":null}),
+        ),
+    ] {
+        let row =
+            failure_diagnostic(&fwd, AppType::Codex, body, vec![set_overrides(overrides)]).await;
+        assert_eq!(row["current"]["error"]["httpStatus"], 307);
+        assert_eq!(row["current"]["recoveryStopReason"], "statefulRequest");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(redirected.load(Ordering::SeqCst), 0);
+    let ordinary = send_codex(
+        &fwd,
+        json!({"model":"synthetic","input":"synthetic"}),
+        vec![set_overrides(json!({"temperature":0.2}))],
+    )
+    .await;
+    upstream.abort();
+    assert!(ordinary.is_ok());
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(redirected.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn diagnostics_explain_fallback_deadline_and_distinguish_candidate_and_attempt_limits() {
     let (base, hits, task) = spawn_flaky_upstream(usize::MAX).await;
     for limit in [1, 2] {

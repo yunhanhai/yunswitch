@@ -14,6 +14,7 @@ use std::time::Duration;
 
 struct GlobalClient {
     client: Client,
+    stateful_responses_client: Client,
     proxy_url: Option<String>,
     revision: u64,
 }
@@ -87,6 +88,10 @@ pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
 
     let config = GlobalClient {
         client,
+        stateful_responses_client: build_client_with_policy(
+            effective_url,
+            ClientPolicy::StatefulResponses,
+        )?,
         proxy_url: effective_url.map(str::to_owned),
         revision: 1,
     };
@@ -138,6 +143,8 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
     let new_client = build_client(effective_url)?;
+    let stateful_responses_client =
+        build_client_with_policy(effective_url, ClientPolicy::StatefulResponses)?;
 
     if let Some(lock) = GLOBAL_CLIENT.get() {
         let mut config = lock.write().map_err(|e| {
@@ -146,6 +153,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         })?;
         *config = GlobalClient {
             client: new_client,
+            stateful_responses_client,
             proxy_url: effective_url.map(str::to_owned),
             revision: config.revision.wrapping_add(1),
         };
@@ -196,6 +204,19 @@ pub(crate) fn get_with_revision() -> (Client, Option<u64>) {
     }
 }
 
+pub(crate) fn stateful_responses_with_revision() -> Result<(Client, Option<u64>), String> {
+    if let Some(lock) = GLOBAL_CLIENT.get() {
+        let config = lock
+            .read()
+            .map_err(|_| "Failed to read HTTP client configuration".to_string())?;
+        return Ok((
+            config.stateful_responses_client.clone(),
+            Some(config.revision),
+        ));
+    }
+    build_client_with_policy(None, ClientPolicy::StatefulResponses).map(|client| (client, Some(0)))
+}
+
 pub(crate) fn configuration_revision() -> Option<u64> {
     match GLOBAL_CLIENT.get() {
         Some(lock) => lock.read().ok().map(|config| config.revision),
@@ -221,17 +242,27 @@ pub fn is_proxy_enabled() -> bool {
 
 /// 构建 HTTP 客户端
 fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
-    build_client_with_policy(proxy_url, false)
+    build_client_with_policy(proxy_url, ClientPolicy::Standard)
 }
 
 /// User-confirmed generation checks must never follow a redirect or retry an
 /// HTTP request. Use fresh HTTP/1 connections so a stale pooled connection or
 /// HTTP/2 stream retry cannot silently duplicate the paid test request.
 pub(crate) fn single_send_client(proxy_url: Option<&str>) -> Result<Client, String> {
-    build_client_with_policy(proxy_url, true)
+    build_client_with_policy(proxy_url, ClientPolicy::ExplicitVerification)
 }
 
-fn build_client_with_policy(proxy_url: Option<&str>, single_send: bool) -> Result<Client, String> {
+#[derive(PartialEq, Eq)]
+enum ClientPolicy {
+    Standard,
+    StatefulResponses,
+    ExplicitVerification,
+}
+
+fn build_client_with_policy(
+    proxy_url: Option<&str>,
+    policy: ClientPolicy,
+) -> Result<Client, String> {
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(30))
@@ -244,15 +275,16 @@ fn build_client_with_policy(proxy_url: Option<&str>, single_send: bool) -> Resul
         .no_deflate()
         .no_zstd();
 
-    if single_send {
-        builder = builder
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .http1_only()
-            .pool_max_idle_per_host(0);
-    } else {
+    if policy == ClientPolicy::Standard {
         builder = builder.redirect(observed_redirect_policy());
+    } else {
+        // 307/308 can repeat a POST below the forwarder's recovery loop.
+        builder = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never());
+    }
+    if policy == ClientPolicy::ExplicitVerification {
+        builder = builder.http1_only().pool_max_idle_per_host(0);
     }
 
     // 有代理地址则使用代理，否则跟随系统代理
@@ -274,22 +306,14 @@ fn build_client_with_policy(proxy_url: Option<&str>, single_send: bool) -> Resul
             .map_err(|e| format!("Invalid proxy URL '{}': {}", mask_url(url), e))?;
         builder = builder.proxy(proxy);
         log::debug!("[GlobalProxy] Proxy configured: {}", mask_url(url));
+    } else if policy == ClientPolicy::ExplicitVerification {
+        // Consent binds only the application's explicit outbound proxy.
+        builder = builder.no_proxy();
+    } else if system_proxy_points_to_loopback() {
+        builder = builder.no_proxy();
+        log::warn!("[GlobalProxy] System proxy points to localhost, bypassing to avoid recursion");
     } else {
-        if single_send {
-            // Consent binds only the application's explicit outbound proxy.
-            builder = builder.no_proxy();
-        } else {
-            // 未设置全局代理时，让 reqwest 自动检测系统代理（环境变量）
-            // 若系统代理指向本机，禁用系统代理避免自环
-            if system_proxy_points_to_loopback() {
-                builder = builder.no_proxy();
-                log::warn!(
-                    "[GlobalProxy] System proxy points to localhost, bypassing to avoid recursion"
-                );
-            } else {
-                log::debug!("[GlobalProxy] Following system proxy (no explicit proxy configured)");
-            }
-        }
+        log::debug!("[GlobalProxy] Following system proxy (no explicit proxy configured)");
     }
 
     builder

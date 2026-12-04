@@ -5,6 +5,7 @@
 use super::hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES};
 use super::{
     body_filter::filter_private_params_with_whitelist,
+    codex_response_guard::ReplayPolicy,
     content_encoding::{decompress_body_with_limit, get_content_encoding},
     diagnostics::{
         BudgetSource, BudgetValue, DiagnosticError, ErrorClass, Phase, Reason, RecoveryStopReason,
@@ -570,6 +571,26 @@ impl RequestForwarder {
         }
     }
 
+    async fn stop_stateful_recovery(
+        &self,
+        provider: &Provider,
+        app_type: &str,
+        permit: &mut super::circuit_breaker::AllowResult,
+        error: ProxyError,
+        trace: Option<&RequestTrace>,
+    ) -> ForwardError {
+        if let Some(trace) = trace {
+            trace.recovery_stopped(RecoveryStopReason::StatefulRequest);
+        }
+        self.record_provider_failure(provider, app_type, permit, &error)
+            .await;
+        self.status.write().await.last_error = Some(summarize_proxy_error(&error));
+        ForwardError {
+            error,
+            provider: Some(provider.clone()),
+        }
+    }
+
     /// One provider recovery may inspect an upstream response at a time. The
     /// round's existing wait cap covers queueing and shared cooldown extensions.
     /// The returned owner stays with the attempt until success/failure/cancel.
@@ -915,12 +936,9 @@ impl RequestForwarder {
                 budget.constrain(provider);
             }
 
-            // The response guard alone cannot prevent retries on HTTP errors
-            // or disconnects. Apply the same native Responses replay boundary
-            // to every retry path, including rectifiers and provider failover.
-            let can_replay = !super::codex_responses_compat::applies_to(
-                true, app_type, &method, endpoint, provider,
-            ) || super::codex_response_guard::request_is_replayable(&body);
+            // Keep this outside the send future so a timeout after the final
+            // outgoing body check cannot reset the recovery decision.
+            let mut replay_policy = ReplayPolicy::new(app_type, &method, endpoint, provider, &body);
 
             // PRE-SEND 优化器：每个 provider 独立决定是否优化
             // clone body 以避免 Bedrock 优化字段泄漏到非 Bedrock provider（failover 场景）
@@ -973,11 +991,12 @@ impl RequestForwarder {
                         &headers,
                         &extensions,
                         adapter.as_ref(),
+                        &mut replay_policy,
                     )
                     .await
                 {
                     Ok(ok) => break Ok(ok),
-                    Err(error) if !can_replay => break Err(error),
+                    Err(error) if replay_policy == ReplayPolicy::Stateful => break Err(error),
                     Err(ProxyError::RateLimited {
                         retry_after_secs,
                         body,
@@ -1137,18 +1156,10 @@ impl RequestForwarder {
                     return Ok(result);
                 }
                 Err(e) => {
-                    if !can_replay {
-                        if let Some(trace) = trace {
-                            trace.recovery_stopped(RecoveryStopReason::StatefulRequest);
-                        }
-                        self.record_provider_failure(provider, app_type_str, &mut permit, &e)
-                            .await;
-                        let mut status = self.status.write().await;
-                        status.last_error = Some(summarize_proxy_error(&e));
-                        return Err(ForwardError {
-                            error: e,
-                            provider: Some(provider.clone()),
-                        });
+                    if replay_policy == ReplayPolicy::Stateful {
+                        return Err(self
+                            .stop_stateful_recovery(provider, app_type_str, &mut permit, e, trace)
+                            .await);
                     }
                     // 检测是否需要触发整流器（仅 Claude/ClaudeAuth 供应商）
                     let provider_type = ProviderType::from_app_type_and_config(app_type, provider);
@@ -1196,6 +1207,7 @@ impl RequestForwarder {
                                     &headers,
                                     &extensions,
                                     adapter.as_ref(),
+                                    &mut replay_policy,
                                 )
                                 .await
                             {
@@ -1251,6 +1263,17 @@ impl RequestForwarder {
                                     return Ok(result);
                                 }
                                 Err(retry_err) => {
+                                    if replay_policy == ReplayPolicy::Stateful {
+                                        return Err(self
+                                            .stop_stateful_recovery(
+                                                provider,
+                                                app_type_str,
+                                                &mut permit,
+                                                retry_err,
+                                                trace,
+                                            )
+                                            .await);
+                                    }
                                     log::warn!(
                                         "[{app_type_str}] [Media] Unsupported-image retry still failed: {}",
                                         summarize_proxy_error(&retry_err)
@@ -1341,6 +1364,7 @@ impl RequestForwarder {
                                         &headers,
                                         &extensions,
                                         adapter.as_ref(),
+                                        &mut replay_policy,
                                     )
                                     .await
                                 {
@@ -1492,6 +1516,7 @@ impl RequestForwarder {
                                     &headers,
                                     &extensions,
                                     adapter.as_ref(),
+                                    &mut replay_policy,
                                 )
                                 .await
                             {
@@ -1698,6 +1723,7 @@ impl RequestForwarder {
         headers: &axum::http::HeaderMap,
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
+        replay_policy: &mut ReplayPolicy,
     ) -> Result<ForwardResult, ProxyError> {
         // Scope overrides to the actual provider, including rectifier retries.
         // Never mutate the request's inherited policy when moving to a fallback.
@@ -1797,7 +1823,15 @@ impl RequestForwarder {
             })
         });
         let send = forwarder.forward_once(
-            app_type, method, provider, endpoint, body, headers, extensions, adapter,
+            app_type,
+            method,
+            provider,
+            endpoint,
+            body,
+            headers,
+            extensions,
+            adapter,
+            replay_policy,
         );
         let result = if let Some(seconds) = explicit_timeout {
             tokio::time::timeout(Duration::from_secs(seconds), send)
@@ -1827,6 +1861,7 @@ impl RequestForwarder {
         headers: &axum::http::HeaderMap,
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
+        replay_policy: &mut ReplayPolicy,
     ) -> Result<ForwardResult, ProxyError> {
         if let Some(budget) = extensions.get::<super::request_budget::RecoveryBudget>() {
             budget.check()?;
@@ -3102,6 +3137,8 @@ impl RequestForwarder {
             }
         }
 
+        // All request-body transformations, overrides and history repair are complete.
+        replay_policy.check_outgoing_body(&filtered_body);
         // 发送请求
         let mut configuration_proof = None;
         let response = if is_socks_proxy || !preserve_exact_header_case {
@@ -3110,7 +3147,12 @@ impl RequestForwarder {
             log::debug!(
                 "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
             );
-            let (client, client_revision) = super::http_client::get_with_revision();
+            let (client, client_revision) = if *replay_policy == ReplayPolicy::Stateful {
+                super::http_client::stateful_responses_with_revision()
+                    .map_err(ProxyError::ForwardFailed)?
+            } else {
+                super::http_client::get_with_revision()
+            };
             let observation = extensions
                 .get::<Observation>()
                 .zip(client_revision)
@@ -3225,13 +3267,7 @@ impl RequestForwarder {
             let mut response = self
                 .prepare_success_response_for_failover(response, request_is_streaming)
                 .await?;
-            if super::codex_response_guard::applies_to(
-                app_type,
-                method,
-                endpoint,
-                provider,
-                &filtered_body,
-            ) {
+            if *replay_policy == ReplayPolicy::Replayable {
                 response = super::codex_response_guard::inspect(
                     response,
                     self.streaming_first_byte_timeout,
