@@ -196,6 +196,11 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
         response.end(JSON.stringify({ error: { code: "server_error" } }));
         return;
       }
+      if (scenario === "stateful-redirect" && hits === 1) {
+        response.writeHead(307, { location: "/v1/redirected" });
+        response.end();
+        return;
+      }
       if (scenario === "quota-429") {
         response.writeHead(429, {
           "content-type": "application/json",
@@ -1154,17 +1159,114 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
           providerId: id,
         });
       }
+      const failoverConfig = {
+        ...proxyBefore,
+        autoFailoverEnabled: true,
+        maxRetries: 1,
+        sameProviderRetries: 1,
+        sameProviderRetryBackoffMs: 50,
+        sameProviderRetryMaxBackoffMs: 50,
+        streamingFirstByteTimeout: 1,
+        rateLimitRetryEnabled: false,
+      };
       await cdp.invoke("update_proxy_config_for_app", {
         config: {
-          ...proxyBefore,
-          autoFailoverEnabled: true,
-          maxRetries: 1,
-          sameProviderRetries: 1,
-          sameProviderRetryBackoffMs: 50,
-          sameProviderRetryMaxBackoffMs: 50,
-          streamingFirstByteTimeout: 1,
-          rateLimitRetryEnabled: false,
+          ...failoverConfig,
+          rateLimitRetryEnabled: true,
+          rateLimitMaxWaitSecs: 5,
         },
+      });
+      const syntheticReference = "resp_ci_override_only";
+      await cdp.invoke("update_provider", {
+        app: "codex",
+        provider: {
+          ...provider,
+          meta: {
+            localProxyRequestOverrides: {
+              body: { previous_response_id: syntheticReference },
+            },
+            requestBudget: { firstByteTimeoutSecs: 1 },
+          },
+        },
+      });
+      let httpFailureId;
+      const waitsBeforeOverride = (await cdp.invoke("get_proxy_status"))
+        .rate_limit_wait_count;
+      for (const [name, status] of [
+        ["stateful-503", 503],
+        ["always-429", 429],
+        ["diagnostic-timeout", 504],
+        ["stateful-redirect", 307],
+      ]) {
+        scenario = name;
+        hits = 0;
+        const outcome = await send({
+          model: "ci-model",
+          input: "Synthetic request with a body override",
+          stream: true,
+        });
+        assert.equal(outcome.status, status, `override scenario ${name}`);
+        if (status === 429) assert.equal(outcome.retryAfter, "1");
+        assert.equal(hits, 1, `override scenario ${name} replayed the request`);
+        assert.ok(
+          requests.at(-1).authorization === "Bearer fake-yunswitch-codex-key",
+          "a stateful request selected the backup",
+        );
+        assert.ok(
+          requests.at(-1).body.previous_response_id === syntheticReference,
+        );
+        const trace = await latest();
+        assert.equal(trace.attempts, 1);
+        assert.equal(trace.current.recoveryStopReason, "statefulRequest");
+        assert.ok(!JSON.stringify(trace).includes(syntheticReference));
+        if (status === 503) httpFailureId = trace.id;
+        await cdp.invoke("reset_circuit_breaker", {
+          appType: "codex",
+          providerId: provider.id,
+        });
+      }
+      assert.equal(
+        (await cdp.invoke("get_proxy_status")).rate_limit_wait_count,
+        waitsBeforeOverride,
+      );
+      check(label + " Codex stateful body overrides prevent replay");
+
+      const failureRow = `[data-diagnostic-id="${httpFailureId}"]`;
+      await until(
+        () =>
+          cdp.evaluate(`(() => {
+            const button = document.querySelector('${failureRow} > button');
+            button?.focus();
+            return !!button && document.activeElement === button;
+          })()`),
+        "focus the stateful override failure",
+      );
+      const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+      await cdp.send("Input.dispatchKeyEvent", {
+        ...enter,
+        type: "keyDown",
+        text: "\r",
+        unmodifiedText: "\r",
+      });
+      await cdp.send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
+      await until(
+        () =>
+          cdp.evaluate(`(() => {
+            const step = document.querySelector('${failureRow} [data-diagnostic-step="failed"]');
+            if (!step?.textContent.includes('HTTP 503')) return false;
+            if (!step.querySelector('[data-diagnostic-stop-reason="statefulRequest"]')) return false;
+            step.scrollIntoView({block: 'center'});
+            return true;
+          })()`),
+        "show the stateful request stop reason alongside the upstream error",
+      );
+      await cdp.screenshot(
+        `${label.replaceAll(" ", "-")}-codex-stateful-override.png`,
+      );
+      check(label + " diagnostics display the stateful override failure");
+
+      await cdp.invoke("update_proxy_config_for_app", {
+        config: failoverConfig,
       });
       hits = 0;
       scenario = "diagnostic-failover";
@@ -1172,7 +1274,10 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
         app: "codex",
         provider: {
           ...provider,
-          meta: { requestBudget: { recoveryTimeoutSecs: 10 } },
+          meta: {
+            requestBudget: { recoveryTimeoutSecs: 10 },
+            localProxyRequestOverrides: { body: { temperature: 0.2 } },
+          },
         },
       });
       assert.equal(
@@ -1188,6 +1293,10 @@ export async function exerciseCodexCompatibility(cdp, { check, until, label }) {
       const switched = await latest();
       assert.equal(switched.attempts, 3);
       assert.equal(hits, 3);
+      assert.deepEqual(
+        requests.slice(-3).map(({ body }) => body.temperature),
+        [0.2, 0.2, undefined],
+      );
       assert.ok(
         switched.steps.some(
           (step) => step.phase === "retrying" && step.plannedWaitMs != null,
