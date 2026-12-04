@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -18,6 +18,8 @@ const toolName = "uppercase_fixture";
 const namespace = "mcp__fixture";
 const prompt = "Call the local uppercase fixture once.";
 const answer = "Synthetic CLI tool round trip complete.";
+const followupPrompt = "Report the earlier fixture result without a tool call.";
+const followupAnswer = "Synthetic CLI session resume complete.";
 const credential = "fake-codex-cli-upstream-key";
 const cliVersion = "0.162.1";
 const cliSha256 =
@@ -138,12 +140,8 @@ function handleMcp(body, response, turn) {
   }
 }
 
-function respond(
-  response,
-  id,
-  item,
-  { final = false, omitTerminal = false } = {},
-) {
+function respond(response, id, item, omitTerminal = false) {
+  const final = item.type === "message";
   response.writeHead(200, { "content-type": "text/event-stream" });
   const send = (type, fields) =>
     response.write(
@@ -165,7 +163,7 @@ function respond(
       item_id: item.id,
       output_index: 0,
       content_index: 0,
-      delta: answer,
+      delta: item.content[0].text,
     });
   send("response.output_item.done", { output_index: 0, item });
   if (!omitTerminal)
@@ -179,6 +177,31 @@ function respond(
       },
     });
   response.end();
+}
+
+function respondWithMessage(response, id, text, omitTerminal) {
+  respond(
+    response,
+    "resp_" + id,
+    {
+      id: "msg_" + id,
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text, annotations: [] }],
+    },
+    omitTerminal,
+  );
+}
+
+function textMessageIndex(input, role, text) {
+  const type = role === "assistant" ? "output_text" : "input_text";
+  return input.findIndex(
+    (item) =>
+      item.type === "message" &&
+      item.role === role &&
+      item.content?.some((part) => part.type === type && part.text === text),
+  );
 }
 
 async function handleResponses(request, body, response, turn, readEvidence) {
@@ -215,7 +238,11 @@ async function handleResponses(request, body, response, turn, readEvidence) {
     });
     return;
   }
-  assert.equal(turn.requests, 2, "fixture expects two model requests");
+  assert.equal(
+    turn.requests,
+    turn.resuming ? 3 : 2,
+    "fixture expects two model requests and one explicit follow-up",
+  );
   assert.equal(
     turn.toolCalls,
     1,
@@ -231,6 +258,8 @@ async function handleResponses(request, body, response, turn, readEvidence) {
       call?.length === 1 &&
       call[0].call_id === callId &&
       call[0].name === toolName &&
+      call[0].namespace === namespace &&
+      call[0].arguments === JSON.stringify({ value: turn.input }) &&
       outputs?.length === 1 &&
       outputs[0].call_id === callId,
     "CLI returns matching call and result in explicit history",
@@ -243,27 +272,43 @@ async function handleResponses(request, body, response, turn, readEvidence) {
       ),
     "the upstream receives the string actually produced by the tool",
   );
+  if (turn.resuming) {
+    const history = body.input;
+    const firstUser = textMessageIndex(history, "user", prompt);
+    const toolCall = history.indexOf(call[0]);
+    const toolOutput = history.indexOf(outputs[0]);
+    const firstAnswer = textMessageIndex(history, "assistant", answer);
+    const secondUser = textMessageIndex(history, "user", followupPrompt);
+    assert.ok(
+      body.conversation == null &&
+        firstUser >= 0 &&
+        firstUser < toolCall &&
+        toolCall < toolOutput &&
+        toolOutput < firstAnswer &&
+        firstAnswer < secondUser,
+      "the resumed request must send both turns and the prior tool exchange in order",
+    );
+    turn.resumeSentAt = Date.now();
+    respondWithMessage(response, "resume_" + turn.id, followupAnswer);
+    return;
+  }
   turn.toolEvidence = await readEvidence(turn.firstSentAt);
   // Use different millisecond timestamps for the tool and final responses.
   // Otherwise an incorrect completion update could compare equal in the failure case.
   if (Date.now() <= turn.toolEvidence.completedAt)
     await new Promise((done) => setTimeout(done, 10));
   turn.finalSentAt = Date.now();
-  respond(
-    response,
-    "resp_final_" + turn.id,
-    {
-      id: "msg_" + turn.id,
-      type: "message",
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text: answer, annotations: [] }],
-    },
-    { final: true, omitTerminal: turn.omitTerminal },
-  );
+  respondWithMessage(response, "final_" + turn.id, answer, turn.omitTerminal);
 }
 
-async function runCodex(executable, root, clientDir, origin, providerId) {
+async function runCodex(
+  executable,
+  root,
+  clientDir,
+  origin,
+  providerId,
+  { persist, resumeThreadId },
+) {
   const overrides = {
     project_root_markers: [".fixture-root"],
     project_doc_max_bytes: 0,
@@ -307,7 +352,7 @@ async function runCodex(executable, root, clientDir, origin, providerId) {
     [
       "exec",
       "--json",
-      "--ephemeral",
+      ...(!persist ? ["--ephemeral"] : []),
       "--skip-git-repo-check",
       "--ignore-rules",
       "--sandbox",
@@ -318,6 +363,7 @@ async function runCodex(executable, root, clientDir, origin, providerId) {
         "-c",
         `${key}=${JSON.stringify(value)}`,
       ]),
+      ...(resumeThreadId ? ["resume", resumeThreadId] : []),
       "-",
     ],
     {
@@ -346,7 +392,7 @@ async function runCodex(executable, root, clientDir, origin, providerId) {
       maxBuffer: 256 * 1024,
     },
   );
-  running.child.stdin.end(prompt);
+  running.child.stdin.end(resumeThreadId ? followupPrompt : prompt);
   // Treat child output as transient evidence. Never persist stdout or stderr.
   const { code, stdout } = await running.then(
     (result) => ({ code: 0, stdout: result.stdout }),
@@ -369,6 +415,45 @@ async function runCodex(executable, root, clientDir, origin, providerId) {
   return { code, events };
 }
 
+function checkCompletedTurn(code, events, expectedText) {
+  assert.equal(code, 0);
+  const finalIndex = events.findIndex(
+    (event) =>
+      event.type === "item.completed" &&
+      event.item?.type === "agent_message" &&
+      event.item.text === expectedText,
+  );
+  const doneIndex = events.findIndex(
+    (event) => event.type === "turn.completed",
+  );
+  assert.ok(
+    finalIndex >= 0 &&
+      doneIndex > finalIndex &&
+      !events.some((event) => event.type === "turn.failed"),
+    "CLI consumed the final message and completed",
+  );
+}
+
+function checkRedaction(rows, evidence, turn, threadId) {
+  const safeExport = JSON.stringify({ rows, evidence });
+  assert.ok(
+    [
+      credential,
+      prompt,
+      answer,
+      followupPrompt,
+      followupAnswer,
+      turn.input,
+      turn.output,
+      turn.id,
+      toolName,
+      "PROXY_MANAGED",
+      ...(threadId ? [threadId] : []),
+    ].every((value) => !safeExport.includes(value)),
+    "workbench and diagnostics expose only redacted information",
+  );
+}
+
 export async function exerciseCodexCli(
   cdp,
   { check, until, label, executable },
@@ -382,17 +467,11 @@ export async function exerciseCodexCli(
   assert.ok(previousProvider, "the clean runner has a Codex selection");
   assert.equal((await cdp.invoke("get_proxy_status")).running, false);
 
-  // This directory is a sibling of the uploaded smoke evidence.
+  // Keep the synthetic session and CLI output files outside the uploaded evidence.
   const root = await mkdtemp(
     join(resolve(process.env.RUNNER_TEMP), "yunswitch-codex-cli-"),
   );
   const clientDir = join(root, "client");
-  await Promise.all(
-    ["client", "profile", "temp", "work"].map((name) =>
-      mkdir(join(root, name)),
-    ),
-  );
-  await writeFile(join(root, "work", ".fixture-root"), "");
   const channel = {
     id: "ci-codex-cli",
     name: "CI Codex CLI",
@@ -417,8 +496,20 @@ export async function exerciseCodexCli(
           ? evidence
           : null;
       },
-      "workbench records the completed tool-call response before the CLI turn ends",
+      "workbench records the completed Responses SSE",
       4000,
+    );
+  const waitForDiagnostics = (existingIds, count) =>
+    until(
+      async () => {
+        const { recent } = await cdp.invoke("get_request_diagnostics");
+        const added = recent.filter(
+          (request) => request.appType === app && !existingIds.has(request.id),
+        );
+        return added.length >= count ? added : null;
+      },
+      "real CLI model requests are visible in diagnostics",
+      5000,
     );
   let turn;
   let fault;
@@ -462,6 +553,12 @@ export async function exerciseCodexCli(
   let selected = false;
   let takeover = false;
   try {
+    await Promise.all(
+      ["client", "profile", "temp", "work"].map((name) =>
+        mkdir(join(root, name)),
+      ),
+    );
+    await writeFile(join(root, "work", ".fixture-root"), "");
     await new Promise((done, reject) =>
       server.once("error", reject).listen(0, "127.0.0.1", done),
     );
@@ -531,6 +628,7 @@ export async function exerciseCodexCli(
         clientDir,
         origin,
         providerId,
+        { persist: !omitTerminal },
       );
       assert.equal(fault, undefined);
       assert.equal(turn.requests, 2);
@@ -554,36 +652,15 @@ export async function exerciseCodexCli(
           ),
         "JSONL confirms the CLI consumed the result of the MCP tool",
       );
-      const rows = await until(
-        async () => {
-          const { recent } = await cdp.invoke("get_request_diagnostics");
-          const added = recent.filter(
-            (request) =>
-              request.appType === app && !existingIds.has(request.id),
-          );
-          return added.length >= 2 ? added : null;
-        },
-        "real CLI model requests are visible in diagnostics",
-        5000,
-      );
+      const rows = await waitForDiagnostics(existingIds, 2);
       assert.equal(rows.length, 2);
       assert.ok(rows.every((row) => row.attempts === 1));
       assert.equal(rows[1].current.phase, "succeeded");
       const latestEvidence = await readEvidence();
-      const safeExport = JSON.stringify({ rows, latestEvidence });
-      assert.ok(
-        [
-          credential,
-          prompt,
-          answer,
-          turn.input,
-          turn.output,
-          turn.id,
-          toolName,
-          "PROXY_MANAGED",
-        ].every((value) => !safeExport.includes(value)),
-        "workbench and diagnostics expose only redacted information",
-      );
+      const threadId = events.find(
+        (event) => event.type === "thread.started",
+      )?.thread_id;
+      checkRedaction(rows, latestEvidence, turn, threadId);
       if (omitTerminal) {
         assert.notEqual(
           code,
@@ -600,20 +677,7 @@ export async function exerciseCodexCli(
           `${label} real Codex CLI reports an incomplete final response without replay or a new workbench completion`,
         );
       } else {
-        assert.equal(code, 0);
-        const finalIndex = events.findIndex(
-          (event) =>
-            event.type === "item.completed" &&
-            event.item?.type === "agent_message" &&
-            event.item.text === answer,
-        );
-        const doneIndex = events.findIndex(
-          (event) => event.type === "turn.completed",
-        );
-        assert.ok(
-          finalIndex >= 0 && doneIndex > finalIndex,
-          "CLI consumed the final message and completed",
-        );
+        checkCompletedTurn(code, events, answer);
         assert.equal(rows[0].current.phase, "succeeded");
         assert.equal(latestEvidence.state, "completed");
         assert.equal(latestEvidence.transport, "sse");
@@ -623,6 +687,53 @@ export async function exerciseCodexCli(
           {
             cliVersion,
             responses: turn.requests,
+            toolCalls: turn.toolCalls,
+          },
+        );
+
+        assert.ok(
+          typeof threadId === "string" &&
+            /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(threadId),
+          "the first CLI process must return a session UUID",
+        );
+        for (const row of rows) existingIds.add(row.id);
+        turn.resuming = true;
+        const resumed = await runCodex(
+          executable,
+          root,
+          clientDir,
+          origin,
+          providerId,
+          { persist: true, resumeThreadId: threadId },
+        );
+        assert.equal(fault, undefined);
+        assert.ok(
+          resumed.events.some(
+            (event) =>
+              event.type === "thread.started" && event.thread_id === threadId,
+          ),
+          "a new CLI process resumed the same session",
+        );
+        checkCompletedTurn(resumed.code, resumed.events, followupAnswer);
+        assert.equal(turn.requests, 3);
+        assert.equal(turn.toolCalls, 1);
+        assert.equal(unexpectedRequests, 0);
+        assert.ok(
+          resumed.events.every((event) => event.item?.type !== "mcp_tool_call"),
+          "the resumed CLI turn must not rerun the historical tool call",
+        );
+        const resumedRows = await waitForDiagnostics(existingIds, 1);
+        assert.equal(resumedRows.length, 1);
+        assert.equal(resumedRows[0].attempts, 1);
+        assert.equal(resumedRows[0].current.phase, "succeeded");
+        const resumedEvidence = await waitForEvidence(turn.resumeSentAt);
+        assert.ok(resumedEvidence.completedAt > latestEvidence.completedAt);
+        checkRedaction(resumedRows, resumedEvidence, turn, threadId);
+        check(
+          `${label} real Codex CLI resumes the same session with its tool history and one new response`,
+          {
+            cliVersion,
+            followupResponses: resumedRows.length,
             toolCalls: turn.toolCalls,
           },
         );
@@ -646,6 +757,7 @@ export async function exerciseCodexCli(
     } finally {
       server.closeAllConnections();
       await new Promise((done) => server.close(done));
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
     }
   }
 }
