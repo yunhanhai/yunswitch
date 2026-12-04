@@ -120,4 +120,4 @@
 
 CI 固定 Node 与 Rust 工具链；Windows 大测试目标使用 32 MB 编译线程栈，后端串行编译。验证结果以对应提交的运行记录为准。
 
-需要验收实际 Codex CLI 时，在构建或已有包复验工作流中启用 `verify_codex_cli`。该选项下载并校验固定版本 CLI，在隔离的回环环境执行工具往返和缺终态场景。[验证范围和版本](CODEX-PROXY-EVIDENCE.md#实际-codex-cli-工具往返)
+需要验收实际 Codex CLI 时，在构建或已有包复验工作流中启用 `verify_codex_cli`。该选项下载并校验固定版本 CLI，在隔离的回环环境执行工具往返、跨进程续接和缺终态场景。[验证范围和版本](CODEX-PROXY-EVIDENCE.md#实际-codex-cli-跨进程续接)

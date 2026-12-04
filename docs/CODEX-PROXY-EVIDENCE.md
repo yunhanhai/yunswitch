@@ -50,4 +50,16 @@
 
 工作台四语文案明确显示「最近完成的请求」，问号中补充单次响应范围和后续失败入口。本机 39 项工作台与翻译测试、27 项代理相关回归、TypeScript、Prettier、前端生产构建及脚本检查通过。Chromium 使用合成 IPC 做 10 组修改前后对照，覆盖四语、深浅色、900 / 460 / 320 CSS px、长渠道名、键盘打开状态和帮助、焦点恢复及诊断中的后续失败。另核对了真实包的英文浅色 WebView 截图。
 
-重新验收时，在 **YunSwitch prerelease** 或 **YunSwitch Windows package recheck** 中启用 `verify_codex_cli`。本批是 build-only 验收包。验证范围为固定 Windows x64 CLI、原生 Responses SSE、关闭加密历史兼容、回环上游及单轮工具调用。多轮续接、真实供应商、其他 CLI 版本与协议组合、读屏及非 Windows 安装另行验证。[GitHub #45](https://github.com/yunhanhai/yunswitch/pull/45) · [Gitee !37](https://gitee.com/yunhanhai/yunswitch/pulls/37)
+本次 build-only 验收覆盖固定 Windows x64 CLI、原生 Responses SSE、关闭加密历史兼容、回环上游及单轮工具调用。第二轮续接见下节。[GitHub #45](https://github.com/yunhanhai/yunswitch/pull/45) · [Gitee !37](https://gitee.com/yunhanhai/yunswitch/pulls/37)
+
+## 实际 Codex CLI 跨进程续接
+
+2026-12-04，沿用官方 Codex CLI `0.162.1` 和回环上游。第一轮完成工具往返并退出，CLI 将合成会话保存在一次性目录里。第二个进程按首轮的会话 ID 执行 `codex exec resume`，上游检查收到的顺序为首轮用户消息、工具调用、对应工具结果、首轮回答、第二轮用户消息。
+
+- 第二轮在同一会话中发出一次原生 Responses SSE 请求，使用 `store: false` 和显式历史。两轮合计三次模型请求，工具合计执行一次。CLI 收到第二轮文本并发出 `turn.completed`。
+- 请求诊断显示第二轮请求尝试一次并成功。工作台状态接口返回更新后的「最近完成的请求」时间，范围为该次响应。单轮缺终态场景继续检查中断提示和已交付后的单次发送。
+- 合成会话在独立目录中保存，验收结束时清理。CLI 输出在内存中核对，CLI 专项结果只记录版本、计数和检查结果。
+
+验收脚本提交为 `1d6197a8048323f09955876552a587939ed7c00f`。干净 Windows x64 runner 复用 `b1b10de2588fbe1729b2b4ad350cb0612351f647` 构建的原便携 ZIP 与 MSI，从公开 `.8` 升级的场景也完成复验。共 **313 项通过**，其中新增两种安装形态各一项续接检查。已核对包、运行 EXE、构建标识和随包许可。脚本语法、格式、本机回环试跑和独立审查通过。[原包构建](https://github.com/yunhanhai/yunswitch/actions/runs/47149461496) · [Windows 实包复验](https://github.com/yunhanhai/yunswitch/actions/runs/47268974471)
+
+在 **YunSwitch prerelease** 或 **YunSwitch Windows package recheck** 中启用 `verify_codex_cli` 可复验。结论适用于固定 Windows x64 CLI、原生 HTTP Responses SSE 和两轮合成会话。触发上下文压缩的长会话、真实供应商、其他 CLI 版本及协议组合仍待验证。
