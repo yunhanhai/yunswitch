@@ -1,5 +1,5 @@
 use super::*;
-use crate::provider::{CodexModelConfig, UniversalProvider};
+use crate::provider::{CodexModelConfig, LocalProxyRequestOverrides, UniversalProvider};
 use crate::proxy::diagnostics::{ProxyCompletion, ResponsesTransport};
 use crate::services::provider::codex_proxy_evidence;
 use axum::{body::Body, http::StatusCode, response::IntoResponse, Json};
@@ -272,6 +272,99 @@ async fn local_proxy_evidence_requires_a_matching_native_wire_request() {
         .await
         .unwrap();
     assert!(fixture.evidence(&fixture.channel).is_none());
+    fixture.proxy.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn local_proxy_evidence_skips_compaction_trigger_and_records_continuation() {
+    let checkpoint = json!({
+        "type": "compaction",
+        "encrypted_content": "synthetic-opaque-checkpoint",
+    });
+    let router = Router::new().fallback({
+        let checkpoint = checkpoint.clone();
+        move |request: axum::extract::Request| async move {
+            assert_eq!(request.uri().path(), "/primary/v1/responses");
+            let bytes = request.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let item = &body["input"][0];
+            let mut response = completed();
+            if item["type"] == "compaction_trigger" {
+                response["output"] = json!([checkpoint]);
+            } else {
+                assert_eq!(item, &checkpoint);
+                response["output"] = json!([{
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "Synthetic continuation"}],
+                }]);
+            }
+            sse(frame("response.completed", response))
+        }
+    });
+    let fixture = Fixture::start(router, false).await;
+    let send = |item: Value| {
+        fixture
+            .post("/v1/responses", MODEL, "", true)
+            .json(&json!({"model": MODEL, "input": [item], "stream": true, "store": false}))
+            .send()
+    };
+
+    let trigger = json!({"type": "compaction_trigger"});
+    let response = send(trigger.clone()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("synthetic-opaque-checkpoint"));
+    assert!(fixture.evidence(&fixture.channel).is_none());
+
+    let provider = fixture
+        .db
+        .get_provider_by_id(&fixture.channel.child_id("codex"), "codex")
+        .unwrap()
+        .unwrap();
+    let mut overridden = provider.clone();
+    overridden
+        .meta
+        .get_or_insert_with(Default::default)
+        .local_proxy_request_overrides = Some(LocalProxyRequestOverrides {
+        body: Some(json!({"input": [trigger]})),
+        ..Default::default()
+    });
+    fixture.db.save_provider("codex", &overridden).unwrap();
+    let response = send(checkpoint.clone()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("\"type\":\"compaction\""));
+    assert!(fixture.evidence(&fixture.channel).is_none());
+    fixture.db.save_provider("codex", &provider).unwrap();
+
+    let response = send(checkpoint).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("Synthetic continuation"));
+    assert_eq!(
+        fixture.evidence(&fixture.channel).unwrap().transport,
+        ResponsesTransport::Sse,
+    );
+    let diagnostics = serde_json::to_value(fixture.proxy.diagnostics().snapshot()).unwrap();
+    assert_eq!(diagnostics["recent"].as_array().unwrap().len(), 3);
+    for row in diagnostics["recent"].as_array().unwrap() {
+        assert_eq!(row["attempts"], 1);
+        assert_eq!(row["current"]["phase"], "succeeded");
+    }
+    assert!(!diagnostics
+        .to_string()
+        .contains("synthetic-opaque-checkpoint"));
     fixture.proxy.stop().await.unwrap();
 }
 

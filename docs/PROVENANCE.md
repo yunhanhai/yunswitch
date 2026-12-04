@@ -57,6 +57,8 @@ HTTP 解码接线、预算和取消管理由本项目实现，位于 `src-tauri/
 
 ## 后续引入记录
 
+2026-12-04 的 [Codex 压缩后续接验收](CODEX-PROXY-EVIDENCE.md#实际-codex-cli-压缩后续接)参考官方 CLI `0.162.1` 固定提交的供应商能力声明和压缩请求结构，许可为 Apache-2.0。YunSwitch 自行编写回环夹具与完成证据判断，CLI 二进制仅供验收使用。[压缩能力](https://github.com/openai/codex/blob/092d3acd6bec3e3a14bdc7e7a2810ab628ab759d/codex-rs/model-provider-info/src/capabilities.rs) · [请求结构](https://github.com/openai/codex/blob/092d3acd6bec3e3a14bdc7e7a2810ab628ab759d/codex-rs/core/src/compact_remote_v2_attempt.rs) · [许可](https://github.com/openai/codex/blob/092d3acd6bec3e3a14bdc7e7a2810ab628ab759d/LICENSE)
+
 2026-12-01 的 [Codex 流式文本验证](CODEX-STREAM-VERIFICATION.md)基于本仓库 `50316566` 的单次生成确认、配置指纹和内存证据实现，复用现有 `proxy/sse.rs` 有界 SSE 观察器；事件关联与安全结果由本项目新增，没有复制新的第三方代码、资源或引入依赖。既有上游来源及随包许可保持保留。
 
 2026-12-01 的[显式最小上游生成验证](CHANNEL-GENERATION-VERIFICATION.md)基于本仓库 `52877785` 的共享渠道有效配置、鉴权与端点适配器、HMAC 秘密和数据库变更钩子实现。新增确认、单次发送、有限结果与配置失效逻辑；没有复制新的第三方代码或资源、增加依赖或改动用户指定的本机 shim 运行目录。原许可及随包通知保持保留，源码与真实包验收分别记录于功能文档。
