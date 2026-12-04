@@ -30,6 +30,10 @@ import { exerciseChannelWorkbench } from "./windows-channel-workbench-smoke.mjs"
 import { exerciseChannelGeneration } from "./windows-channel-generation-smoke.mjs";
 import { exerciseChannelStream } from "./windows-channel-stream-smoke.mjs";
 import { exerciseChannelProxyEvidence } from "./windows-channel-proxy-evidence-smoke.mjs";
+import {
+  exerciseCodexCli,
+  prepareCodexCli,
+} from "./windows-codex-cli-smoke.mjs";
 
 const execFileAsync = promisify(execFile);
 const args = Object.fromEntries(
@@ -1108,7 +1112,13 @@ async function productState(productCode) {
   );
 }
 
-async function verifyUpgrade(previous, current, installedExe, portableExe) {
+async function verifyUpgrade(
+  previous,
+  current,
+  installedExe,
+  portableExe,
+  codexCli,
+) {
   installed = true;
   const currentMsi = msi;
   // Cleanup must uninstall the version currently installed if a later step fails.
@@ -1245,6 +1255,13 @@ async function verifyUpgrade(previous, current, installedExe, portableExe) {
     until,
     label: "upgraded MSI",
   });
+  if (codexCli)
+    await exerciseCodexCli(cdp, {
+      check,
+      until,
+      label: "upgraded MSI",
+      executable: codexCli,
+    });
   await exerciseProviderDrafts(cdp, { check, until, label: "upgraded MSI" });
   await exerciseSkills(cdp, {
     check,
@@ -1326,6 +1343,10 @@ async function main() {
   );
   assert.ok(!(await exists(output)), "Evidence directory must be new");
   await mkdir(output, { recursive: true });
+  const codexCli =
+    args["verify-codex-cli"] === "true"
+      ? await prepareCodexCli(check)
+      : undefined;
   const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
   const pkg = JSON.parse(
     await readFile(join(repoRoot, "package.json"), "utf8"),
@@ -1442,6 +1463,13 @@ async function main() {
   await exerciseChannelGeneration(cdp, { check, until, label: "portable" });
   await exerciseChannelStream(cdp, { check, until, label: "portable" });
   await exerciseChannelProxyEvidence(cdp, { check, until, label: "portable" });
+  if (codexCli)
+    await exerciseCodexCli(cdp, {
+      check,
+      until,
+      label: "portable",
+      executable: codexCli,
+    });
   await exerciseProviderDrafts(cdp, { check, until, label: "portable" });
   await exerciseSkills(cdp, { check, until, label: "portable", powershell });
   await exitApp();
@@ -1523,6 +1551,7 @@ async function main() {
       currentMsiProperties,
       installedExe,
       portableExe,
+      codexCli,
     );
     await installOrUninstall("/x", msi, "upgraded-version-uninstall");
     installed = false;

@@ -1,13 +1,13 @@
 # Codex 本地代理完成证据
 
-在 **接入工作台 → 客户端接入状态 → Codex → 代理请求证据** 查看本次运行期间最近一次可关联的原生 Responses 完成记录。实际通过本机代理的请求自然产生证据。工作台显示完成时间和响应形式（Responses JSON 或 SSE）。**请求诊断**可查看该客户端近期请求的等待、失败和备用渠道过程。
+在 **接入工作台 → 客户端接入状态 → Codex → 代理请求证据** 查看与已保存配置关联的「最近完成的请求」、时间与响应形式（Responses JSON 或 SSE）。后续请求失败时，先前仍有效的完成记录会继续显示。用同一卡片的 **请求诊断** 查看后续请求的错误和恢复决定。
 
 保存、客户端同步、代理运行、接管、直连生成检查和代理完成证据各自有独立状态。即使渠道当前未被选中，只要其关联条目实际承接并完成一次请求，工作台也能显示这条证据。无需再次输入密钥、运行额外的探测请求或人工比对诊断中的渠道代号。
 
 ## 记录条件
 
 - 仅观察从 TCP 回环地址进入普通 Codex Responses 路由的 POST。实际发送给上游的地址（含查询）、Bearer 鉴权和最终模型须匹配渠道的有效保存配置。已显式关联的原 ID 与旧版生成 ID 均可匹配。重定向、替代鉴权、官方或托管账号、协议转换和 compact 路径的归因为未知。
-- 使用实际产生响应的尝试。JSON 要有完整的 `response` 对象与 `completed` 状态。SSE 要有明确且一致的 `response.completed` 终态。客户端在终态交付给本地 HTTP 层之前断开、只有首段、缺失终态或已观察到协议冲突时，证据为未知。
+- 使用实际产生响应的尝试。JSON 要有完整的 `response` 对象与 `completed` 状态。SSE 要有明确且一致的 `response.completed` 终态。终态交付给本地 HTTP 层之前断开、只有首段、缺失终态或已观察到协议冲突时，该请求不会产生完成记录。当前配置没有可关联的完成记录时显示「未知」。
 - 证据沿用现有诊断的内存历史，最多涵盖 64 条近期已结束请求，最长保留 15 分钟。渠道保存修订或出站 HTTP 客户端配置变化会使旧证据失效，改回原值也需要新的完成记录。当前供应商的指针更新与渠道保存修订分开。停止或重启代理即清除完成证据。
 - 工作台仅返回完成时间与响应形式。代理保留内部 HMAC 证明，凭据、地址查询值、请求与响应正文、会话标识及上游错误原文均不进入工作台证据或诊断导出。
 
@@ -35,4 +35,19 @@
 
 2026-12-03，Windows 便携和 `.8` 升级 MSI 均使用回环上游与合成客户端，覆盖四项检查。客户端收到了工具调用及参数。客户端在同一渠道使用 `previous_response_id` 和对应的 `call_id` 回传计算结果，收到最终 `response.completed`。只收到工具活动便断流时，请求显示未完成，此配置的完成证据为未知。状态型结果请求遇到一次 HTTP 503，仅发出一次，诊断记录停止自动恢复的原因。状态与诊断只含脱敏字段，验收检查了工具内容和上游标识未进入输出。[实包复验 47073417240](https://github.com/yunhanhai/yunswitch/actions/runs/47073417240)
 
-这是加密历史兼容关闭、原生 Responses SSE 路径下的合成场景。工作台的完成时间仍对应单次响应。实际 Codex CLI 是否执行工具并消费终态、真实供应商与长会话是后续验证对象。
+这是加密历史兼容关闭、原生 Responses SSE 路径下的合成客户端场景。后续的实际 CLI 检查见下节。
+
+## 实际 Codex CLI 工具往返
+
+2026-12-04，在干净 Windows x64 runner 使用官方 Codex CLI `0.162.1`（提交 `092d3acd6bec3e3a14bdc7e7a2810ab628ab759d`）。验收脚本核对官方归档与可执行文件的 SHA-256。CLI 读取临时目录中由 YunSwitch 接管写入的配置，通过同一个已保存的合成渠道访问原生 Responses SSE。MCP 工具只将合成字符串转成大写。Codex 二进制仅供 runner 验收，YunSwitch 安装包继续独立分发。[官方发行](https://github.com/openai/codex/releases/tag/rust-v0.162.1) · [Apache-2.0 许可](https://github.com/openai/codex/blob/092d3acd6bec3e3a14bdc7e7a2810ab628ab759d/LICENSE) · [验收脚本](../scripts/windows-codex-cli-smoke.mjs)
+
+便携版与从公开 `.8` 升级的 MSI 均核对了两种结果。
+
+- 正常完成时，CLI 实际执行工具一次，第二个上游请求带相匹配的调用和结果，CLI 输出最终文本并发出 `turn.completed`。此版本在测试的 HTTP 连接中以 `store: false` 发送显式历史，另有上节的合成客户端覆盖状态型续接。
+- 最终响应缺少 `response.completed` 时，CLI 发出 `turn.failed` 并以非零状态退出。代理诊断记录「响应未完成」和「响应已开始交付，避免重复请求」。两个上游请求各发送一次。工作台保留工具调用响应的完成时间，缺终态的响应没有新增完成记录。
+
+产品与验收源码为 `b1b10de2588fbe1729b2b4ad350cb0612351f647`。跨平台源码 CI 和独立审查通过。Windows 便携与升级 MSI 共 **311 项通过**，包括 CLI 二进制身份及两种安装形态各两项实际 CLI 检查。已核对归档摘要、运行 EXE、构建标识和随包许可，并检查验收日志与 JSON 中的合成敏感字段。[源码 CI](https://github.com/yunhanhai/yunswitch/actions/runs/47149473437) · [Windows 实包](https://github.com/yunhanhai/yunswitch/actions/runs/47149461496)
+
+工作台四语文案明确显示「最近完成的请求」，问号中补充单次响应范围和后续失败入口。本机 39 项工作台与翻译测试、27 项代理相关回归、TypeScript、Prettier、前端生产构建及脚本检查通过。Chromium 使用合成 IPC 做 10 组修改前后对照，覆盖四语、深浅色、900 / 460 / 320 CSS px、长渠道名、键盘打开状态和帮助、焦点恢复及诊断中的后续失败。另核对了真实包的英文浅色 WebView 截图。
+
+重新验收时，在 **YunSwitch prerelease** 或 **YunSwitch Windows package recheck** 中启用 `verify_codex_cli`。本批是 build-only 验收包。验证范围为固定 Windows x64 CLI、原生 Responses SSE、关闭加密历史兼容、回环上游及单轮工具调用。多轮续接、真实供应商、其他 CLI 版本与协议组合、读屏及非 Windows 安装另行验证。[GitHub #45](https://github.com/yunhanhai/yunswitch/pull/45) · [Gitee !37](https://gitee.com/yunhanhai/yunswitch/pulls/37)

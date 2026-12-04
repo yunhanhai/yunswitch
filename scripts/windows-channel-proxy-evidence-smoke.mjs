@@ -316,7 +316,7 @@ export async function exerciseChannelProxyEvidence(
       () => renderedTime(new Date(sseEvidence.completedAt).toISOString()),
       "packaged evidence and terminal timestamp",
     );
-    assert.match(text, /Completed via local proxy|经本地代理完成/);
+    assert.match(text, /Last completed request|最近完成的请求/);
     await cdp.screenshot(`${screen}-completed.png`);
     check(
       `${label} packaged channel status displays the proxy path and completion timestamp`,

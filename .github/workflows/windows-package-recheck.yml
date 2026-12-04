@@ -15,6 +15,9 @@ on:
       previous_tag:
         required: false
         type: string
+      verify_codex_cli:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       build_run_id:
@@ -34,6 +37,10 @@ on:
         required: false
         type: string
         default: v3.20.1-yunswitch.8
+      verify_codex_cli:
+        description: "Verify tool execution with the pinned Codex CLI against a loopback upstream"
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -106,6 +113,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_TAG: ${{ inputs.previous_tag }}
           PACKAGE_SOURCE_SHA: ${{ inputs.package_source_sha }}
+          VERIFY_CODEX_CLI: ${{ inputs.verify_codex_cli }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
@@ -121,6 +129,7 @@ jobs:
             '--output', "$env:RUNNER_TEMP/yunswitch-smoke",
             '--source-commit', $env:PACKAGE_SOURCE_SHA
           )
+          if ($env:VERIFY_CODEX_CLI -eq 'true') { $smokeArgs += @('--verify-codex-cli', 'true') }
           if (Test-Path -LiteralPath THIRD-PARTY-NOTICES.md) {
             $smokeArgs += @('--require-third-party-notices', 'true')
           }
