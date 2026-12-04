@@ -16,22 +16,43 @@ const MAX_PREFIX_BYTES: usize = 256 * 1024;
 const MAX_PREFIX_CHUNKS: usize = 1024;
 const MAX_INSPECTION_TIME: Duration = Duration::from_secs(5);
 
-pub(crate) fn applies_to(
-    app: &crate::app_config::AppType,
-    method: &http::Method,
-    endpoint: &str,
-    provider: &crate::provider::Provider,
-    body: &Value,
-) -> bool {
-    // Share only the native API-key transport filter; response inspection does
-    // not depend on opting into lossy encrypted-history cleanup.
-    super::codex_responses_compat::applies_to(true, app, method, endpoint, provider)
-        && request_is_replayable(body)
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReplayPolicy {
+    OutsideNativeResponses,
+    Replayable,
+    Stateful,
+}
+
+impl ReplayPolicy {
+    pub(super) fn new(
+        app: &crate::app_config::AppType,
+        method: &http::Method,
+        endpoint: &str,
+        provider: &crate::provider::Provider,
+        body: &Value,
+    ) -> Self {
+        // Share the native API-key routing filter independently of history repair.
+        if !super::codex_responses_compat::applies_to(true, app, method, endpoint, provider) {
+            Self::OutsideNativeResponses
+        } else if request_is_replayable(body) {
+            Self::Replayable
+        } else {
+            Self::Stateful
+        }
+    }
+
+    pub(super) fn check_outgoing_body(&mut self, body: &Value) {
+        // An override can add state. Removing state from the client's original
+        // request does not lift the protection for this provider.
+        if *self == Self::Replayable && !request_is_replayable(body) {
+            *self = Self::Stateful;
+        }
+    }
 }
 
 /// Stateful/background responses and server-run tools may have side effects
 /// before any visible output. Leave their errors to the upstream/client.
-pub(crate) fn request_is_replayable(body: &Value) -> bool {
+fn request_is_replayable(body: &Value) -> bool {
     fn client_tool(tool: &Value, depth: usize) -> bool {
         if depth > 16 {
             return false;
@@ -405,27 +426,24 @@ mod tests {
             json!({"tools":[{"type":"function","name":"f"},{"type":"custom","name":"c"}]}),
             json!({"tools":[{"type":"namespace","tools":[{"type":"function","name":"f"}]}]}),
         ] {
-            assert!(applies_to(
-                &AppType::Codex,
-                &http::Method::POST,
-                "/v1/responses",
-                &provider,
-                &request
-            ));
-            assert!(!applies_to(
-                &AppType::Claude,
-                &http::Method::POST,
-                "/v1/responses",
-                &provider,
-                &request
-            ));
-            assert!(!applies_to(
-                &AppType::Codex,
-                &http::Method::POST,
-                "/responses/compact",
-                &provider,
-                &request
-            ));
+            for (app, endpoint, expected) in [
+                (AppType::Codex, "/v1/responses", ReplayPolicy::Replayable),
+                (
+                    AppType::Claude,
+                    "/v1/responses",
+                    ReplayPolicy::OutsideNativeResponses,
+                ),
+                (
+                    AppType::Codex,
+                    "/responses/compact",
+                    ReplayPolicy::OutsideNativeResponses,
+                ),
+            ] {
+                assert_eq!(
+                    ReplayPolicy::new(&app, &http::Method::POST, endpoint, &provider, &request),
+                    expected
+                );
+            }
         }
         for request in [
             json!({"previous_response_id":"resp_1"}),
