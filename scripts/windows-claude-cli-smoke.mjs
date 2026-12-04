@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -22,6 +22,24 @@ const key = "fake-claude-cli-evidence-key";
 const prompt = "Synthetic Claude Messages verification prompt.";
 const answer = "Synthetic Claude Messages verification response.";
 const messageId = "msg_synthetic_claude_evidence";
+
+export async function assertClaudeCliLogsRedacted(directory) {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".log")) continue;
+    const text = await readFile(join(directory, entry.name), "utf8");
+    assert.ok(
+      [
+        key,
+        "fake-rotated-claude-cli-key",
+        prompt,
+        answer,
+        messageId,
+        "PROXY_MANAGED",
+      ].every((value) => !text.includes(value)),
+      "Claude CLI fixture content must stay out of packaged application logs",
+    );
+  }
+}
 
 async function fileDigest(path, algorithm, encoding) {
   const hash = createHash(algorithm);

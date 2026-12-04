@@ -35,6 +35,7 @@ import {
   prepareCodexCli,
 } from "./windows-codex-cli-smoke.mjs";
 import {
+  assertClaudeCliLogsRedacted,
   exerciseClaudeCli,
   prepareClaudeCli,
 } from "./windows-claude-cli-smoke.mjs";
@@ -1623,6 +1624,12 @@ async function main() {
     join(output, "app-logs"),
     { recursive: true },
   );
+  if (claudeCli) {
+    await assertClaudeCliLogsRedacted(join(output, "app-logs"));
+    check(
+      "Claude CLI fixture content is absent from packaged application logs",
+    );
+  }
   evidence.status = "passed";
 }
 
