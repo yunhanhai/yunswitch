@@ -119,3 +119,5 @@
 验收工作流使用全新的 Windows 用户配置，并且只允许在 GitHub Actions Windows runner 上运行安装检查。它通过 WebView2 调试接口检查实际生产界面并保存截图；这属于自动运行验收，不代表人工审查所有交互。`all` 模式用于后续跨平台构建，其他平台仍需独立安装检查。公开 Release 只列出本次实际验收并上传的平台。
 
 CI 固定 Node 与 Rust 工具链；Windows 大测试目标使用 32 MB 编译线程栈，后端串行编译。验证结果以对应提交的运行记录为准。
+
+需要验收实际 Codex CLI 时，在构建或已有包复验工作流中启用 `verify_codex_cli`。该选项下载并校验固定版本 CLI，在隔离的回环环境执行工具往返和缺终态场景。[验证范围和版本](CODEX-PROXY-EVIDENCE.md#实际-codex-cli-工具往返)
