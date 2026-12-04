@@ -623,7 +623,11 @@ export interface ChannelStatus {
     takeover: boolean | null;
     evidence:
       | { state: "unknown" }
-      | { state: "completed"; completedAt: number; transport: "json" | "sse" };
+      | {
+          state: "completed";
+          completedAt: number;
+          transport: "json" | "sse" | "messagesSse";
+        };
     generation?: VerificationEvidence;
     streamGeneration?: VerificationEvidence;
     syncUndo?:

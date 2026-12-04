@@ -34,6 +34,10 @@ import {
   exerciseCodexCli,
   prepareCodexCli,
 } from "./windows-codex-cli-smoke.mjs";
+import {
+  exerciseClaudeCli,
+  prepareClaudeCli,
+} from "./windows-claude-cli-smoke.mjs";
 
 const execFileAsync = promisify(execFile);
 const args = Object.fromEntries(
@@ -1117,7 +1121,7 @@ async function verifyUpgrade(
   current,
   installedExe,
   portableExe,
-  codexCli,
+  { codexCli, claudeCli },
 ) {
   installed = true;
   const currentMsi = msi;
@@ -1262,6 +1266,13 @@ async function verifyUpgrade(
       label: "upgraded MSI",
       executable: codexCli,
     });
+  if (claudeCli)
+    await exerciseClaudeCli(cdp, {
+      check,
+      until,
+      label: "upgraded MSI",
+      executable: claudeCli,
+    });
   await exerciseProviderDrafts(cdp, { check, until, label: "upgraded MSI" });
   await exerciseSkills(cdp, {
     check,
@@ -1346,6 +1357,10 @@ async function main() {
   const codexCli =
     args["verify-codex-cli"] === "true"
       ? await prepareCodexCli(check)
+      : undefined;
+  const claudeCli =
+    args["verify-claude-cli"] === "true"
+      ? await prepareClaudeCli(check)
       : undefined;
   const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
   const pkg = JSON.parse(
@@ -1470,6 +1485,13 @@ async function main() {
       label: "portable",
       executable: codexCli,
     });
+  if (claudeCli)
+    await exerciseClaudeCli(cdp, {
+      check,
+      until,
+      label: "portable",
+      executable: claudeCli,
+    });
   await exerciseProviderDrafts(cdp, { check, until, label: "portable" });
   await exerciseSkills(cdp, { check, until, label: "portable", powershell });
   await exitApp();
@@ -1551,7 +1573,7 @@ async function main() {
       currentMsiProperties,
       installedExe,
       portableExe,
-      codexCli,
+      { codexCli, claudeCli },
     );
     await installOrUninstall("/x", msi, "upgraded-version-uninstall");
     installed = false;

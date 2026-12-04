@@ -228,10 +228,16 @@ pub(crate) fn configuration_revision() -> Option<u64> {
 ///
 /// 返回当前配置的代理 URL，None 表示直连。
 pub fn get_current_proxy_url() -> Option<String> {
-    GLOBAL_CLIENT
-        .get()
-        .and_then(|lock| lock.read().ok())
-        .and_then(|config| config.proxy_url.clone())
+    proxy_url_with_revision().0
+}
+
+pub(super) fn proxy_url_with_revision() -> (Option<String>, Option<u64>) {
+    match GLOBAL_CLIENT.get() {
+        Some(lock) => lock.read().ok().map_or((None, None), |config| {
+            (config.proxy_url.clone(), Some(config.revision))
+        }),
+        None => (None, Some(0)),
+    }
 }
 
 /// 检查是否正在使用代理

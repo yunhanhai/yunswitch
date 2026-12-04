@@ -882,7 +882,11 @@ describe("shared channel panel", () => {
           current: false,
           sync: "notCurrent",
           takeover: false,
-          evidence: { state: "unknown" },
+          evidence: {
+            state: "completed",
+            completedAt: completedAt + 50,
+            transport: "messagesSse",
+          },
         },
       ],
     };
@@ -900,9 +904,17 @@ describe("shared channel panel", () => {
     expect(
       row.getByText(new Date(completedAt).toLocaleString("zh")),
     ).toHaveAttribute("datetime", new Date(completedAt).toISOString());
+    const claudeCompletion = screen.getByText(
+      zh.channelWorkbench.evidenceCompleted.messagesSse,
+    );
+    const claude = within(claudeCompletion.closest("section")!);
     expect(
-      screen.getByText(zh.channelWorkbench.evidenceUnknown),
-    ).toBeInTheDocument();
+      claudeCompletion.closest("dd")?.querySelector("time"),
+    ).toHaveAttribute("datetime", new Date(completedAt + 50).toISOString());
+    fireEvent.click(
+      claude.getByRole("button", { name: zh.channelWorkbench.diagnostics }),
+    );
+    expect(onDiagnostics).toHaveBeenCalledWith("claude", true);
     const codex = within(completion.closest("section")!);
     fireEvent.click(
       codex.getByRole("button", { name: zh.channelWorkbench.diagnostics }),
@@ -917,6 +929,7 @@ describe("shared channel panel", () => {
     expect(
       screen.queryByText(new Date(completedAt).toLocaleString("zh")),
     ).toBeNull();
+    expect(claudeCompletion).not.toBeInTheDocument();
   });
 
   it("opens a linked shared channel directly after loading", async () => {
