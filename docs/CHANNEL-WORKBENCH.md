@@ -20,7 +20,7 @@ Claude Code 或 Codex 页面顶部的 **接入工作台** 可按名称查找、�
 
 ## 状态边界
 
-当前开发版本的 **代理请求证据** 支持一次可绑定到保存配置的本机 Codex Responses 完成。可在当前渠道的 Codex 状态查看时间和响应形式。[代理完成证据](CODEX-PROXY-EVIDENCE.md)
+当前开发版本的 **代理请求证据** 支持可绑定到保存配置的本机 Codex Responses 响应和 Claude Code 原生 Messages 文本流。在当前渠道的对应客户端状态查看时间和响应形式，各自只说明一次响应。[Codex 完成证据](CODEX-PROXY-EVIDENCE.md) · [Claude 完成证据与验收范围](CLAUDE-PROXY-EVIDENCE.md)
 
 在逐客户端状态中展开 **生成验证**，可使用 **验证生成…**。用户确认后只发送一次固定文本请求，结果绑定有效保存配置并带时间，范围限于该次生成。[显式最小生成验证](CHANNEL-GENERATION-VERIFICATION.md)
 

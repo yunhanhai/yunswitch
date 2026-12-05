@@ -1,7 +1,10 @@
 use super::*;
-use crate::provider::{CodexModelConfig, LocalProxyRequestOverrides, UniversalProvider};
-use crate::proxy::diagnostics::{ProxyCompletion, ResponsesTransport};
-use crate::services::provider::codex_proxy_evidence;
+use crate::app_config::AppType;
+use crate::provider::{
+    ClaudeModelConfig, CodexModelConfig, LocalProxyRequestOverrides, UniversalProvider,
+};
+use crate::proxy::diagnostics::{CompletionTransport, ProxyCompletion};
+use crate::services::provider::proxy_evidence;
 use axum::{body::Body, http::StatusCode, response::IntoResponse, Json};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -11,6 +14,7 @@ use tower::Service;
 
 const KEY: &str = "fake-proxy-evidence-key";
 const MODEL: &str = "synthetic-codex-evidence";
+const CLAUDE_MODEL: &str = "synthetic-claude-evidence";
 const RESPONSE_ID: &str = "private-synthetic-response-id";
 const PREFIX: &str =
     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"synthetic private text\"}\n\n";
@@ -60,6 +64,11 @@ impl Fixture {
             model: Some(MODEL.into()),
             ..Default::default()
         });
+        channel.apps.claude = true;
+        channel.models.claude = Some(ClaudeModelConfig {
+            model: Some(CLAUDE_MODEL.into()),
+            ..Default::default()
+        });
         let mut backup = channel.clone();
         backup.id = "synthetic-evidence-backup".into();
         backup.base_url = format!("{upstream}/backup/v1");
@@ -70,13 +79,22 @@ impl Fixture {
         for (index, channel) in [&channel, &backup].into_iter().enumerate() {
             let mut provider = channel.to_codex_provider().unwrap();
             provider.sort_index = Some(index);
-            db.save_shared_channel_children(channel, &[("codex".into(), provider.clone())], &[])
-                .unwrap();
+            db.save_shared_channel_children(
+                channel,
+                &[
+                    ("codex".into(), provider.clone()),
+                    ("claude".into(), channel.to_claude_provider().unwrap()),
+                ],
+                &[],
+            )
+            .unwrap();
             if failover {
                 db.add_to_failover_queue("codex", &provider.id).unwrap();
             }
         }
         db.set_current_provider("codex", &channel.child_id("codex"))
+            .unwrap();
+        db.set_current_provider("claude", &channel.child_id("claude"))
             .unwrap();
         let mut config = db.get_proxy_config_for_app("codex").await.unwrap();
         config.auto_failover_enabled = failover;
@@ -116,14 +134,19 @@ impl Fixture {
     }
 
     fn evidence(&self, channel: &UniversalProvider) -> Option<ProxyCompletion> {
+        self.evidence_for(channel, AppType::Codex)
+    }
+
+    fn evidence_for(&self, channel: &UniversalProvider, app: AppType) -> Option<ProxyCompletion> {
         let saved = self
             .db
-            .get_provider_by_id(&channel.child_id("codex"), "codex")
+            .get_provider_by_id(&channel.child_id(app.as_str()), app.as_str())
             .unwrap()?;
-        let proof = codex_proxy_evidence::current(
+        let proof = proxy_evidence::current(
             &self.db,
             channel,
             &saved,
+            &app,
             self.db.channel_config_revision(),
         )?;
         self.proxy.diagnostics().proxy_completion(&proof)
@@ -131,9 +154,15 @@ impl Fixture {
 
     fn rotate(&mut self, key: &str) {
         self.channel.api_key = key.into();
-        let child = self.channel.to_codex_provider().unwrap();
         self.db
-            .save_shared_channel_children(&self.channel, &[("codex".into(), child)], &[])
+            .save_shared_channel_children(
+                &self.channel,
+                &[
+                    ("codex".into(), self.channel.to_codex_provider().unwrap()),
+                    ("claude".into(), self.channel.to_claude_provider().unwrap()),
+                ],
+                &[],
+            )
             .unwrap();
     }
 }
@@ -142,6 +171,184 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.upstream.abort();
     }
+}
+
+#[tokio::test]
+async fn claude_proxy_evidence_requires_a_native_text_terminal_and_current_wire_settings() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let router = Router::new().fallback(
+        |headers: http::HeaderMap, uri: http::Uri, Json(body): Json<Value>| async move {
+            if uri.path() == "/primary/v1/responses" {
+                return Json(completed()).into_response();
+            }
+            assert_eq!(uri.path(), "/primary/v1/messages");
+            assert_eq!(headers["authorization"], format!("Bearer {KEY}"));
+            let mut events = vec![
+                json!({"type":"message_start","message":{
+                    "id":RESPONSE_ID,"type":"message","role":"assistant","model":CLAUDE_MODEL,
+                    "content":[],"stop_reason":null
+                }}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"synthetic private text"}}),
+                json!({"type":"content_block_stop","index":0}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+                json!({"type":"message_stop"}),
+            ];
+            match body["messages"][0]["content"].as_str().unwrap() {
+                "private incomplete prompt" => {
+                    events.pop();
+                }
+                "private contradictory prompt" => {
+                    events[5]["delta"] = json!({"stop_reason":"max_tokens"});
+                }
+                "private mismatched block" => {
+                    events[3]["index"] = json!(1);
+                }
+                _ => {}
+            }
+            let stream = events
+                .iter()
+                .map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap()))
+                .collect::<String>();
+            sse(stream)
+        },
+    );
+    let mut fixture = Fixture::start(router, false).await;
+
+    let claude_evidence =
+        |fixture: &Fixture| fixture.evidence_for(&fixture.channel, AppType::Claude);
+    for (path, model, input, alternative_auth) in [
+        (
+            "/v1/messages?beta=true",
+            CLAUDE_MODEL,
+            "private incomplete prompt",
+            false,
+        ),
+        (
+            "/v1/messages?beta=true",
+            CLAUDE_MODEL,
+            "private contradictory prompt",
+            false,
+        ),
+        (
+            "/v1/messages?beta=true",
+            CLAUDE_MODEL,
+            "private mismatched block",
+            false,
+        ),
+        (
+            "/v1/messages?beta=true&route=synthetic",
+            CLAUDE_MODEL,
+            "normal",
+            false,
+        ),
+        ("/v1/messages?beta=true", CLAUDE_MODEL, "normal", true),
+    ] {
+        let mut request = fixture
+            .client
+            .post(format!("{}{path}", fixture.base))
+            .header("x-api-key", "fake-client-key")
+            .json(
+                &json!({"model":model,"stream":true,"messages":[{"role":"user","content":input}]}),
+            );
+        if alternative_auth {
+            request = request.header("api-key", "fake-alternative-key");
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(response
+            .text()
+            .await
+            .unwrap()
+            .contains("synthetic private text"));
+        assert!(
+            claude_evidence(&fixture).is_none(),
+            "{path}, {input}, alternative auth {alternative_auth}"
+        );
+    }
+    let post_messages = |fixture: &Fixture| {
+        fixture
+            .client
+            .post(format!("{}/v1/messages?beta=true", fixture.base))
+            .bearer_auth("fake-client-key")
+            .json(&json!({"model":CLAUDE_MODEL,"stream":true,"messages":[{"role":"user","content":"normal"}]}))
+    };
+    let provider = fixture
+        .db
+        .get_provider_by_id(&fixture.channel.child_id("claude"), "claude")
+        .unwrap()
+        .unwrap();
+    let mut overridden = provider.clone();
+    overridden
+        .meta
+        .as_mut()
+        .unwrap()
+        .local_proxy_request_overrides = Some(LocalProxyRequestOverrides {
+        body: Some(json!({"model":"unmatched-model"})),
+        ..Default::default()
+    });
+    fixture.db.save_provider("claude", &overridden).unwrap();
+    let response = post_messages(&fixture).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.text().await.unwrap().contains("message_stop"));
+    assert!(
+        claude_evidence(&fixture).is_none(),
+        "final wire model differs"
+    );
+    fixture.db.save_provider("claude", &provider).unwrap();
+
+    let after = chrono::Utc::now().timestamp_millis();
+    let stream = post_messages(&fixture)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(stream.contains("message_stop"));
+    let completed = claude_evidence(&fixture).unwrap();
+    assert_eq!(completed.transport, CompletionTransport::MessagesSse);
+    assert!(completed.completed_at >= after);
+    assert!(fixture.evidence(&fixture.channel).is_none());
+    fixture
+        .post("/v1/responses", MODEL, "normal", false)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.evidence(&fixture.channel).unwrap().transport,
+        CompletionTransport::Json
+    );
+    assert_eq!(claude_evidence(&fixture), Some(completed));
+    let diagnostics = serde_json::to_string(&fixture.proxy.diagnostics().snapshot()).unwrap();
+    for synthetic_private in [
+        KEY,
+        RESPONSE_ID,
+        CLAUDE_MODEL,
+        "private incomplete prompt",
+        "synthetic private text",
+    ] {
+        assert!(!diagnostics.contains(synthetic_private));
+    }
+    fixture.rotate("fake-rotated-key");
+    fixture.rotate(KEY);
+    assert!(claude_evidence(&fixture).is_none());
+    assert!(fixture.evidence(&fixture.channel).is_none());
+    post_messages(&fixture)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(claude_evidence(&fixture).is_some());
+    fixture.proxy.stop().await.unwrap();
+    fixture.proxy.start().await.unwrap();
+    assert!(claude_evidence(&fixture).is_none());
+    fixture.proxy.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -175,7 +382,7 @@ async fn local_proxy_evidence_binds_final_fallback_and_survives_pointer_update()
     assert_eq!(response.json::<Value>().await.unwrap(), completed());
     assert!(fixture.evidence(&fixture.channel).is_none());
     let evidence = fixture.evidence(&fixture.backup).unwrap();
-    assert_eq!(evidence.transport, ResponsesTransport::Json);
+    assert_eq!(evidence.transport, CompletionTransport::Json);
     assert!(evidence.completed_at >= before);
     let previous_consent = fixture.db.verification_revision();
     fixture
@@ -354,7 +561,7 @@ async fn local_proxy_evidence_skips_compaction_trigger_and_records_continuation(
         .contains("Synthetic continuation"));
     assert_eq!(
         fixture.evidence(&fixture.channel).unwrap().transport,
-        ResponsesTransport::Sse,
+        CompletionTransport::Sse,
     );
     let diagnostics = serde_json::to_value(fixture.proxy.diagnostics().snapshot()).unwrap();
     assert_eq!(diagnostics["recent"].as_array().unwrap().len(), 3);
@@ -469,7 +676,7 @@ async fn local_proxy_evidence_requires_correlated_terminal_and_current_configura
         .unwrap();
     assert_eq!(
         fixture.evidence(&fixture.channel).unwrap().transport,
-        ResponsesTransport::Sse
+        CompletionTransport::Sse
     );
     fixture.rotate("fake-rotated-key");
     fixture.rotate(KEY);

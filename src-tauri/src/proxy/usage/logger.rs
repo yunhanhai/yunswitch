@@ -153,9 +153,9 @@ impl<'a> UsageLogger<'a> {
                     {
                         return Ok(());
                     }
-                    return Err(AppError::Database(format!(
-                        "usage collision fallback 主键发生 SHA-256 冲突: {fallback}"
-                    )));
+                    return Err(AppError::Database(
+                        "usage collision fallback 主键发生 SHA-256 冲突".to_string(),
+                    ));
                 }
                 (fallback, false, true)
             }
@@ -211,10 +211,7 @@ impl<'a> UsageLogger<'a> {
 
         if affected_rows > 0 {
             if collision {
-                log::warn!(
-                    "usage request_id collision: primary={}, fallback={request_id}",
-                    log.request_id
-                );
+                log::warn!("usage request_id collision: recorded with a distinct fallback key");
             }
             crate::usage_events::notify_log_recorded();
         }

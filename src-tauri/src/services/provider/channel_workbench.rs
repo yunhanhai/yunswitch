@@ -4,8 +4,7 @@ use super::shared_channel::{
     apps, child, codex_document, codex_provider_id, merge_child, validate,
 };
 use super::{
-    channel_sync_undo, codex_proxy_evidence, live, AppType, ProviderService,
-    SharedChannelSaveResult,
+    channel_sync_undo, live, proxy_evidence, AppType, ProviderService, SharedChannelSaveResult,
 };
 use crate::error::AppError;
 use crate::provider::{Provider, UniversalProvider};
@@ -415,7 +414,7 @@ impl ProviderService {
         let client_revision = crate::proxy::http_client::configuration_revision();
         let channel = Self::get_universal(state, id)?.ok_or_else(safe_error)?;
         let mut statuses = Vec::new();
-        let mut proof = None;
+        let mut proofs = Vec::new();
         for app in apps() {
             if child(&channel, &app).is_none() {
                 continue;
@@ -460,11 +459,9 @@ impl ProviderService {
             } else {
                 "unknown"
             };
-            if app == AppType::Codex {
-                proof = provider.as_ref().and_then(|provider| {
-                    codex_proxy_evidence::current(&state.db, &channel, provider, revision)
-                });
-            }
+            proofs.push(provider.as_ref().and_then(|provider| {
+                proxy_evidence::current(&state.db, &channel, provider, &app, revision)
+            }));
             let sync_undo = (current && provider.is_some() && takeover == Some(false))
                 .then(|| channel_sync_undo::status(state, &app, &channel.id, &id))
                 .flatten();
@@ -485,15 +482,15 @@ impl ProviderService {
                 sync_undo,
             });
         }
-        let (proxy_running, completion) =
-            futures::executor::block_on(state.proxy_service.channel_proxy_status(proof.as_ref()));
+        let (proxy_running, completions) =
+            futures::executor::block_on(state.proxy_service.channel_proxy_status(&proofs));
         if state.db.channel_config_revision() == revision
             && crate::proxy::http_client::configuration_revision() == client_revision
         {
-            if let Some((completion, status)) =
-                completion.zip(statuses.iter_mut().find(|status| status.app == "codex"))
-            {
-                status.evidence = ProxyEvidence::Completed(completion);
+            for (status, completion) in statuses.iter_mut().zip(completions) {
+                if let Some(completion) = completion {
+                    status.evidence = ProxyEvidence::Completed(completion);
+                }
             }
         }
         Ok(ChannelStatus {

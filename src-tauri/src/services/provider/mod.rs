@@ -110,7 +110,7 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 pub struct ProviderService;
 
 pub use channel_sync_undo::{ChannelSyncUndoError, ChannelSyncUndoPreview, ChannelSyncUndoStore};
-pub(crate) use channel_verification::proxy_evidence as codex_proxy_evidence;
+pub(crate) use channel_verification::proxy_evidence;
 pub use channel_verification::{
     ChannelVerificationStore, GenerationPlan, VerificationEvidence, VerificationMode,
     VerificationResult,

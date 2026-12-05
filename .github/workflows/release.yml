@@ -35,6 +35,10 @@ on:
         description: "Verify tool execution with the pinned Codex CLI against a loopback upstream"
         type: boolean
         default: false
+      verify_claude_cli:
+        description: "Verify native Messages completion with the pinned Claude Code CLI on loopback"
+        type: boolean
+        default: false
       scope:
         description: "Packages to build; all platforms require separate installation acceptance"
         required: true
@@ -71,6 +75,7 @@ jobs:
       source_ref: ${{ inputs.source_ref || github.sha }}
       previous_tag: ${{ inputs.previous_tag }}
       verify_codex_cli: ${{ inputs.verify_codex_cli }}
+      verify_claude_cli: ${{ inputs.verify_claude_cli }}
   release:
     if: inputs.recheck_run_id == ''
     runs-on: ${{ matrix.os }}
@@ -761,11 +766,13 @@ jobs:
         env:
           PREVIOUS_TAG: ${{ inputs.previous_tag }}
           VERIFY_CODEX_CLI: ${{ inputs.verify_codex_cli }}
+          VERIFY_CLAUDE_CLI: ${{ inputs.verify_claude_cli }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $acceptanceArgs = @('--require-third-party-notices', 'true', '--source-commit', $env:YUNSWITCH_BUILD_COMMIT)
           if ($env:VERIFY_CODEX_CLI -eq 'true') { $acceptanceArgs += @('--verify-codex-cli', 'true') }
+          if ($env:VERIFY_CLAUDE_CLI -eq 'true') { $acceptanceArgs += @('--verify-claude-cli', 'true') }
           $previousTag = if ($env:PREVIOUS_TAG) { $env:PREVIOUS_TAG } else { 'v3.20.1-yunswitch.8' }
           if ($previousTag -notmatch '^v\d+\.\d+\.\d+-yunswitch\.\d+$' -or $previousTag -eq "v$version") { throw 'Previous public tag must differ from the new source version' }
           if ($previousTag) {

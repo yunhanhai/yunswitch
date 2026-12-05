@@ -30,7 +30,7 @@ use super::{
 use crate::commands::{CodexOAuthState, CopilotAuthState, XaiOAuthState};
 use crate::proxy::providers::copilot_auth::CopilotAuthManager;
 use crate::proxy::providers::xai_oauth_auth::XaiOAuthManager;
-use crate::services::provider::codex_proxy_evidence::{ConfigurationProof, Observation};
+use crate::services::provider::proxy_evidence::{ConfigurationProof, Observation};
 use crate::{
     app_config::AppType,
     provider::{LocalProxyRequestOverrides, Provider},
@@ -3111,7 +3111,8 @@ impl RequestForwarder {
         };
 
         // 获取全局代理 URL
-        let upstream_proxy_url: Option<String> = super::http_client::get_current_proxy_url();
+        let (upstream_proxy_url, raw_client_revision) =
+            super::http_client::proxy_url_with_revision();
 
         // SOCKS5 代理不支持 CONNECT 隧道，需要用 reqwest
         let is_socks_proxy = upstream_proxy_url
@@ -3139,6 +3140,18 @@ impl RequestForwarder {
 
         // All request-body transformations, overrides and history repair are complete.
         replay_policy.check_outgoing_body(&filtered_body);
+        let observation = extensions.get::<Observation>().filter(|_| {
+            !needs_transform
+                && !is_copilot
+                && !is_full_url
+                && !codex_responses_to_chat
+                && !codex_responses_to_anthropic
+                && !codex_official_auth_passthrough
+                // A Codex compaction can also target the ordinary Responses path.
+                && !filtered_body["input"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| item["type"] == "compaction_trigger")
+                })
+        });
         // 发送请求
         let mut configuration_proof = None;
         let response = if is_socks_proxy || !preserve_exact_header_case {
@@ -3153,23 +3166,9 @@ impl RequestForwarder {
             } else {
                 super::http_client::get_with_revision()
             };
-            let observation = extensions
-                .get::<Observation>()
-                .zip(client_revision)
-                .filter(|_| {
-                    // Codex can send a dedicated compaction request to /responses.
-                    // Check the final outgoing input, including any body overrides.
-                    !needs_transform
-                        && !codex_responses_to_chat
-                        && !codex_responses_to_anthropic
-                        && !codex_official_auth_passthrough
-                        && !is_full_url
-                        && !filtered_body["input"].as_array().is_some_and(|items| {
-                            items
-                                .iter()
-                                .any(|item| item["type"] == "compaction_trigger")
-                        })
-                });
+            let observation = observation
+                .filter(|_| *app_type == AppType::Codex)
+                .zip(client_revision);
             let mut request = client.request(method.clone(), &url);
             if request_is_streaming {
                 // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
@@ -3234,10 +3233,37 @@ impl RequestForwarder {
             let uri: http::Uri = url.parse().map_err(|e| {
                 ProxyError::ForwardFailed(format!("Invalid upstream URL ({target_for_log}): {e}"))
             })?;
+            // The direct native Messages path has one destination and does
+            // not follow redirects. Its request uses these finalized headers.
+            let messages_proof = observation
+                .zip(raw_client_revision)
+                .filter(|_| {
+                    *app_type == AppType::Claude
+                        && upstream_proxy_url.is_none()
+                        && resolved_claude_api_format.as_deref() == Some("anthropic")
+                        && filtered_body["stream"] == true
+                })
+                .and_then(|(observation, revision)| {
+                    let outbound_url = url::Url::parse(&url).ok()?;
+                    // URL normalization must not silently change the raw path.
+                    let raw_target = uri.path_and_query()?;
+                    if outbound_url.path() != raw_target.path()
+                        || outbound_url.query() != raw_target.query()
+                    {
+                        return None;
+                    }
+                    observation.bind_attempt(
+                        provider,
+                        &outbound_url,
+                        filtered_body.get("model").and_then(Value::as_str),
+                        &ordered_headers,
+                        revision,
+                    )
+                });
             if let Some(trace) = trace {
                 trace.send(outbound_model.as_deref());
             }
-            super::hyper_client::send_request(
+            let response = super::hyper_client::send_request(
                 uri,
                 &target_for_log,
                 method.clone(),
@@ -3257,7 +3283,9 @@ impl RequestForwarder {
                 },
                 upstream_proxy_url.as_deref(),
             )
-            .await?
+            .await?;
+            configuration_proof = messages_proof;
+            response
         };
 
         // 检查响应状态

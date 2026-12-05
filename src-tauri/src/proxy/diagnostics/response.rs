@@ -1,6 +1,6 @@
 use super::{
-    ConfigurationProof, DiagnosticError, ErrorClass, Outcome, Reason, RecoveryStopReason,
-    RequestGuard, ResponseProtocol, ResponsesTransport,
+    CompletionTransport, ConfigurationProof, DiagnosticError, ErrorClass, Outcome, Reason,
+    RecoveryStopReason, RequestGuard, ResponseProtocol,
 };
 use axum::{
     body::{Body, Bytes},
@@ -76,12 +76,15 @@ pub(super) fn observe(
     } else {
         Inspection::Json(JsonInspection::new(protocol, expected))
     };
-    if record_completion && protocol == ResponseProtocol::Responses {
-        match &mut inspection {
-            Inspection::Sse(sse) => {
+    if record_completion {
+        match (&mut inspection, protocol) {
+            (Inspection::Sse(sse), ResponseProtocol::Messages) => {
+                sse.protocol.native_messages = Some(NativeMessages::default());
+            }
+            (Inspection::Sse(sse), ResponseProtocol::Responses) => {
                 sse.protocol.native_responses = Some(NativeResponses::default())
             }
-            Inspection::Json(json) if is_json(&response) => {
+            (Inspection::Json(json), ResponseProtocol::Responses) if is_json(&response) => {
                 json.protocol.native_responses = Some(NativeResponses::default());
             }
             _ => {}
@@ -357,6 +360,122 @@ struct ProtocolState {
     truncated: u32,
     candidate_limit: bool,
     native_responses: Option<NativeResponses>,
+    native_messages: Option<NativeMessages>,
+}
+
+/// Confirm one native text response using the existing bounded SSE parser.
+/// Retain event order and block indices without keeping response IDs or text.
+#[derive(Default)]
+enum NativeMessages {
+    #[default]
+    AwaitingStart,
+    Content {
+        next_index: u64,
+        block_open: bool,
+        has_text: bool,
+    },
+    AwaitingStop,
+    Invalid,
+}
+
+impl NativeMessages {
+    fn inspect(&mut self, value: &Value) -> bool {
+        let kind = value["type"].as_str();
+        if value.get("error").is_some_and(|error| !error.is_null())
+            || value.get("stop_reason").is_some()
+            || (kind != Some("message_delta") && value.pointer("/delta/stop_reason").is_some())
+        {
+            *self = Self::Invalid;
+            return false;
+        }
+        if kind == Some("ping") {
+            return false;
+        }
+        let index = value["index"].as_u64();
+        match (&mut *self, kind) {
+            (Self::AwaitingStart, Some("message_start"))
+                if value["message"]["type"] == "message"
+                    && value["message"]["role"] == "assistant"
+                    && value["message"]["id"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty())
+                    && value["message"]["model"]
+                        .as_str()
+                        .is_some_and(|model| !model.is_empty())
+                    && value["message"]["content"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                    && value["message"]["stop_reason"].is_null() =>
+            {
+                *self = Self::Content {
+                    next_index: 0,
+                    block_open: false,
+                    has_text: false,
+                };
+            }
+            (
+                Self::Content {
+                    next_index,
+                    block_open,
+                    has_text,
+                },
+                Some("content_block_start"),
+            ) if !*block_open
+                && index == Some(*next_index)
+                && value["content_block"]["type"] == "text"
+                && value["content_block"]["text"].is_string() =>
+            {
+                *has_text |= value["content_block"]["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty());
+                *block_open = true;
+            }
+            (
+                Self::Content {
+                    next_index,
+                    block_open,
+                    has_text,
+                },
+                Some("content_block_delta"),
+            ) if *block_open
+                && index == Some(*next_index)
+                && value["delta"]["type"] == "text_delta"
+                && value["delta"]["text"].is_string() =>
+            {
+                *has_text |= value["delta"]["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty());
+            }
+            (
+                Self::Content {
+                    next_index,
+                    block_open,
+                    ..
+                },
+                Some("content_block_stop"),
+            ) if *block_open && index == Some(*next_index) => {
+                *block_open = false;
+                *next_index += 1;
+            }
+            (
+                Self::Content {
+                    block_open: false,
+                    has_text: true,
+                    ..
+                },
+                Some("message_delta"),
+            ) if matches!(
+                value["delta"]["stop_reason"].as_str(),
+                Some("end_turn" | "stop_sequence")
+            ) =>
+            {
+                *self = Self::AwaitingStop;
+            }
+            (Self::AwaitingStop, Some("message_stop")) => return true,
+            _ => *self = Self::Invalid,
+        }
+        false
+    }
 }
 
 /// Correlate response identities transiently without retaining upstream IDs.
@@ -379,7 +498,7 @@ impl NativeResponses {
         }
     }
 
-    fn inspect(&mut self, event: &Value, streaming: bool) -> Option<ResponsesTransport> {
+    fn inspect(&mut self, event: &Value, streaming: bool) -> Option<CompletionTransport> {
         let has_failure_details = |value: &Value| {
             ["error", "incomplete_details"]
                 .iter()
@@ -412,7 +531,7 @@ impl NativeResponses {
                             .is_some_and(|status| status != "completed");
                 }
                 Some("response.completed") => {
-                    return self.completed(response?, ResponsesTransport::Sse)
+                    return self.completed(response?, CompletionTransport::Sse)
                 }
                 _ => {}
             }
@@ -424,14 +543,14 @@ impl NativeResponses {
             self.observe_id(event.get("id")?);
             event
         };
-        self.completed(response, ResponsesTransport::Json)
+        self.completed(response, CompletionTransport::Json)
     }
 
     fn completed(
         &self,
         response: &Value,
-        transport: ResponsesTransport,
-    ) -> Option<ResponsesTransport> {
+        transport: CompletionTransport,
+    ) -> Option<CompletionTransport> {
         if self.inconsistent
             || response.get("id").is_none()
             || response["object"] != "response"
@@ -465,6 +584,7 @@ impl ProtocolState {
             truncated: 0,
             candidate_limit,
             native_responses: None,
+            native_messages: None,
         }
     }
 
@@ -499,6 +619,9 @@ impl ProtocolState {
             if let Some(native) = &mut self.native_responses {
                 native.inconsistent = true;
             }
+            if let Some(native) = &mut self.native_messages {
+                *native = NativeMessages::Invalid;
+            }
             return if self.protocol == ResponseProtocol::Chat {
                 Some(self.candidates_outcome().unwrap_or_else(|| self.eof()))
             } else {
@@ -509,12 +632,19 @@ impl ProtocolState {
             self.unknown();
             return None;
         };
-        if let Some(native) = &mut self.native_responses {
-            native.inconsistent |= block.trim_start_matches('\u{feff}').lines().any(|line| {
+        if (self.native_responses.is_some() || self.native_messages.is_some())
+            && block.trim_start_matches('\u{feff}').lines().any(|line| {
                 line.strip_prefix("event:").is_some_and(|label| {
                     value.get("type").and_then(Value::as_str) != Some(label.trim())
                 })
-            });
+            })
+        {
+            if let Some(native) = &mut self.native_responses {
+                native.inconsistent = true;
+            }
+            if let Some(native) = &mut self.native_messages {
+                *native = NativeMessages::Invalid;
+            }
         }
         self.inspect(event, &value, true)
     }
@@ -571,7 +701,7 @@ impl ProtocolState {
                     return Some(
                         completion
                             .filter(|_| self.uncertainty.is_none())
-                            .map_or(Outcome::Success, Outcome::ResponsesCompleted),
+                            .map_or(Outcome::Success, Outcome::ProxyCompleted),
                     );
                 }
                 if !streaming || (!kind.starts_with("response.") && !event.starts_with("response."))
@@ -580,6 +710,10 @@ impl ProtocolState {
                 }
             }
             ResponseProtocol::Messages => {
+                let completed = self
+                    .native_messages
+                    .as_mut()
+                    .is_some_and(|state| state.inspect(value));
                 let stop = value
                     .pointer("/delta/stop_reason")
                     .or_else(|| value.get("stop_reason"))
@@ -591,6 +725,9 @@ impl ProtocolState {
                     }));
                 }
                 if kind == "message_stop" || event == "message_stop" {
+                    if completed && self.uncertainty.is_none() {
+                        return Some(Outcome::ProxyCompleted(CompletionTransport::MessagesSse));
+                    }
                     return Some(self.message_stop.unwrap_or_else(|| {
                         self.uncertainty
                             .map(Outcome::Unconfirmed)
@@ -798,7 +935,7 @@ mod tests {
 
     fn phase(outcome: Outcome) -> &'static str {
         match outcome {
-            Outcome::Success | Outcome::ResponsesCompleted(_) => "success",
+            Outcome::Success | Outcome::ProxyCompleted(_) => "success",
             Outcome::Error(error) if error.class == ErrorClass::Incomplete => "incomplete",
             Outcome::Error(error) if error.class == ErrorClass::Timeout => "timeout",
             Outcome::Error(_) => "error",
@@ -896,6 +1033,87 @@ mod tests {
             "incomplete",
             "delta is not the message terminal"
         );
+    }
+
+    #[test]
+    fn native_messages_evidence_requires_ordered_text_and_survives_fragmentation() {
+        let events = vec![
+            json!({"type":"message_start","message":{
+                "id":"synthetic-message","type":"message","role":"assistant",
+                "model":"synthetic-model","content":[],"stop_reason":null
+            }}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"合成文本"}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+            json!({"type":"message_stop"}),
+        ];
+        let encode = |events: &[Value]| {
+            events
+                .iter()
+                .map(|event| {
+                    format!(
+                        "event: {}\r\ndata: {event}\r\n\r\n",
+                        event["type"].as_str().unwrap()
+                    )
+                })
+                .collect::<String>()
+        };
+        let mut cases = vec![("complete", encode(&events), true)];
+        let mut ping = events.clone();
+        ping.insert(3, json!({"type":"ping"}));
+        cases.push(("ping", encode(&ping), true));
+        for (label, index) in [
+            ("no start", 0),
+            ("open block", 3),
+            ("no reason", 4),
+            ("no terminal", 5),
+        ] {
+            let mut invalid = events.clone();
+            invalid.remove(index);
+            cases.push((label, encode(&invalid), false));
+        }
+        for reason in ["max_tokens", "tool_use", "refusal"] {
+            let mut invalid = events.clone();
+            invalid[4]["delta"]["stop_reason"] = json!(reason);
+            cases.push((reason, encode(&invalid), false));
+        }
+        let mut tool = events.clone();
+        tool[1]["content_block"] =
+            json!({"type":"tool_use","id":"synthetic-tool","name":"fixture","input":{}});
+        cases.push(("tool block", encode(&tool), false));
+        let mut empty = events.clone();
+        empty[2]["delta"]["text"] = json!("");
+        cases.push(("empty text", encode(&empty), false));
+        cases.push((
+            "mismatched event",
+            encode(&events).replace("event: message_delta", "event: message_stop"),
+            false,
+        ));
+        cases.push((
+            "malformed event",
+            format!("data: malformed\n\n{}", encode(&events)),
+            false,
+        ));
+        for (label, stream, expected) in cases {
+            for chunk_size in [1, stream.len()] {
+                let mut inspection = SseInspection::new(ResponseProtocol::Messages, 1);
+                inspection.protocol.native_messages = Some(NativeMessages::default());
+                let outcome = stream
+                    .as_bytes()
+                    .chunks(chunk_size)
+                    .find_map(|chunk| inspection.feed(chunk))
+                    .unwrap_or_else(|| inspection.eof());
+                assert_eq!(
+                    matches!(
+                        outcome,
+                        Outcome::ProxyCompleted(CompletionTransport::MessagesSse)
+                    ),
+                    expected,
+                    "{label}, chunk size {chunk_size}"
+                );
+            }
+        }
     }
 
     #[test]

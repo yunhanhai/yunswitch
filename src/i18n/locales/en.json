@@ -3744,7 +3744,7 @@
     "helpConnect": "Enter the shared URL and key once, then choose each client’s model and protocol. Use Link existing configurations to select independent entries explicitly. Client configuration keeps independent models and advanced options.",
     "changeScope": "Shared URL, key and protocol update the selected linked entries. Explicit model changes replace those fields; other models and advanced settings remain. Current clients then synchronize, which may overwrite external changes; takeover updates the restore source. Saving does not select a provider, start the proxy or change routing.",
     "helpStatus": "Saved means the entry exists in YunSwitch. Matching connection fields compares the current client’s channel URL, key and models only, not the entire file or whether the client loaded it. During takeover, the restore source is checked separately and the client keeps its proxy address.",
-    "helpEvidence": "The workbench shows the latest native Codex Responses completion that matches the saved upstream URL, API key, and model. This evidence covers one response and expires within 15 minutes or after a configuration change or proxy restart. Open Request diagnostics to check whether a later request failed.",
+    "helpEvidence": "The workbench shows the last completed proxy response that matches the saved URL, API key, and model. Claude Code evidence covers native Messages text streams. Codex evidence covers native Responses. Evidence expires within 15 minutes or after a settings change or proxy restart. Open Request diagnostics for later failures.",
     "preview": "Preview changes",
     "confirm": "Confirm and apply",
     "editDraft": "Back to editing",
@@ -3790,7 +3790,8 @@
     "evidenceUnknown": "Unknown for saved settings",
     "evidenceCompleted": {
       "json": "Last completed request · Responses JSON",
-      "sse": "Last completed request · Responses SSE"
+      "sse": "Last completed request · Responses SSE",
+      "messagesSse": "Last completed request · Messages SSE"
     },
     "syncFailedLabel": "Sync failed",
     "generationChecks": "Generation checks",
