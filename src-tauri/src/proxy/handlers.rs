@@ -48,7 +48,7 @@ use super::{
 };
 use crate::app_config::AppType;
 use crate::database::PRICING_SOURCE_REQUEST;
-use crate::services::provider::codex_proxy_evidence;
+use crate::services::provider::proxy_evidence::Observation;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
 use futures::StreamExt;
@@ -195,7 +195,7 @@ async fn handle_messages_for_app(
     let method = parts.method.clone();
     let uri = parts.uri;
     let headers = parts.headers;
-    let extensions = parts.extensions;
+    let mut extensions = parts.extensions;
     let body_bytes = body
         .collect()
         .await
@@ -203,9 +203,6 @@ async fn handle_messages_for_app(
         .to_bytes();
     let body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
-
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
 
     let raw_endpoint = uri
         .path_and_query()
@@ -219,6 +216,19 @@ async fn handle_messages_for_app(
         .get("stream")
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
+
+    if app_type == AppType::Claude
+        && method == http::Method::POST
+        && uri.path() == "/v1/messages"
+        && is_stream
+        && extensions.get::<diagnostics::RequestTrace>().is_some()
+    {
+        if let Some(&super::server::LoopbackPeer(port)) = extensions.get() {
+            extensions.insert(Observation::new(&state.db, AppType::Claude, port));
+        }
+    }
+    let mut ctx =
+        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
 
     // 转发请求
     let forwarder = ctx.create_forwarder(&state);
@@ -278,14 +288,18 @@ async fn handle_messages_for_app(
     }
 
     // 通用响应处理（透传模式）
-    process_response(
+    let mut response = process_response(
         response,
         &ctx,
         &state,
         &CLAUDE_PARSER_CONFIG,
         connection_guard,
     )
-    .await
+    .await?;
+    if let Some(proof) = result.configuration_proof {
+        response.extensions_mut().insert(proof);
+    }
+    Ok(response)
 }
 
 fn validate_claude_desktop_gateway_auth(
@@ -927,7 +941,7 @@ async fn handle_responses_for_app(
 
     if app_type == AppType::Codex && extensions.get::<diagnostics::RequestTrace>().is_some() {
         if let Some(&super::server::LoopbackPeer(port)) = extensions.get() {
-            extensions.insert(codex_proxy_evidence::Observation::new(&state.db, port));
+            extensions.insert(Observation::new(&state.db, AppType::Codex, port));
         }
     }
     let mut ctx =

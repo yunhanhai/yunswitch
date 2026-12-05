@@ -3926,14 +3926,19 @@ impl ProxyService {
 
     pub(crate) async fn channel_proxy_status(
         &self,
-        proof: Option<&crate::services::provider::codex_proxy_evidence::ConfigurationProof>,
-    ) -> (bool, Option<ProxyCompletion>) {
+        proofs: &[Option<crate::services::provider::proxy_evidence::ConfigurationProof>],
+    ) -> (bool, Vec<Option<ProxyCompletion>>) {
         let server = self.server.read().await;
-        let completion = server
-            .as_ref()
-            .zip(proof)
-            .and_then(|(server, proof)| server.diagnostics().proxy_completion(proof));
-        (server.is_some(), completion)
+        let completions = proofs
+            .iter()
+            .map(|proof| {
+                server
+                    .as_ref()
+                    .zip(proof.as_ref())
+                    .and_then(|(server, proof)| server.diagnostics().proxy_completion(proof))
+            })
+            .collect();
+        (server.is_some(), completions)
     }
 
     pub(crate) async fn rate_limit_waits_for_ui(&self) -> Vec<RateLimitWaiting> {

@@ -43,6 +43,10 @@ CodexBar 对应的公开参考文件为 [GrokAuth.swift](https://github.com/stei
 
 HTTP 解码接线、预算和取消管理由本项目实现，位于 `src-tauri/src/proxy/response_decompression.rs`；未复制其他代理框架。通知与许可加入 MSI/绿色包，实际随包内容由 Windows 验收检查。此记录仅覆盖本次新增来源。
 
+## 固定 Claude Code 验收工具
+
+2026-12-05 的 [Claude 原生文本流验收](CLAUDE-PROXY-EVIDENCE.md)使用官方 npm 包 `@anthropic-ai/claude-code-win32-x64@2.1.258`。脚本固定归档 SHA-512 和可执行文件 SHA-256，仅在干净 Windows runner 的临时目录运行合成回环请求。包内 `LICENSE.md` 为 Anthropic PBC 版权所有，适用其[法律条款](https://code.claude.com/docs/en/legal-and-compliance)。该 CLI 未被重新授权为 MIT，不随 YunSwitch 安装包分发，也未复制其实现代码；回环夹具、配置关联和终态检查由本项目编写。
+
 ## 本项目发布验收截图
 
 2026-11-16，四语言 README 的界面预览使用 [Windows x64 `.8` 发布验收](https://github.com/yunhanhai/yunswitch/actions/runs/43592678793)中的 `installed-after-upgrade.png`，产品与验收源码为 `0a38764c9126f3aed3ba2f07d9e07e7a5d7476ce`。图片按原始字节保存至 [codex-compatibility-windows-v3.20.1.8.png](images/yunswitch/codex-compatibility-windows-v3.20.1.8.png)，SHA-256 为 `9de6b27b65ce7430220369922a4b94702774d518cd7e38f95266cf625a1b4049`。

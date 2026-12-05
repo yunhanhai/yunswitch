@@ -18,6 +18,9 @@ on:
       verify_codex_cli:
         type: boolean
         default: false
+      verify_claude_cli:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       build_run_id:
@@ -39,6 +42,10 @@ on:
         default: v3.20.1-yunswitch.8
       verify_codex_cli:
         description: "Verify tool execution with the pinned Codex CLI against a loopback upstream"
+        type: boolean
+        default: false
+      verify_claude_cli:
+        description: "Verify native Messages completion with the pinned Claude Code CLI on loopback"
         type: boolean
         default: false
 
@@ -114,6 +121,7 @@ jobs:
           PREVIOUS_TAG: ${{ inputs.previous_tag }}
           PACKAGE_SOURCE_SHA: ${{ inputs.package_source_sha }}
           VERIFY_CODEX_CLI: ${{ inputs.verify_codex_cli }}
+          VERIFY_CLAUDE_CLI: ${{ inputs.verify_claude_cli }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
@@ -130,6 +138,7 @@ jobs:
             '--source-commit', $env:PACKAGE_SOURCE_SHA
           )
           if ($env:VERIFY_CODEX_CLI -eq 'true') { $smokeArgs += @('--verify-codex-cli', 'true') }
+          if ($env:VERIFY_CLAUDE_CLI -eq 'true') { $smokeArgs += @('--verify-claude-cli', 'true') }
           if (Test-Path -LiteralPath THIRD-PARTY-NOTICES.md) {
             $smokeArgs += @('--require-third-party-notices', 'true')
           }
